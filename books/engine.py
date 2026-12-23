@@ -1,0 +1,592 @@
+"""Posting service. All amounts persisted as integer paisa; quantities as milliunits."""
+
+import hashlib
+import json
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from uuid import UUID
+
+import nepali_datetime as bs
+from django.db import transaction
+from django.db.models import Max, Sum
+from django.utils.timezone import localdate
+
+from .models import (
+    Account,
+    Allocation,
+    Budget,
+    Company,
+    Document,
+    Employee,
+    Entry,
+    Event,
+    Membership,
+    Movement,
+    Party,
+    Product,
+)
+
+CHART = {
+    "Asset": {
+        "1000": "Cash on hand",
+        "1010": "Bank",
+        "1100": "Accounts receivable",
+        "1200": "Inventory",
+        "1300": "Input VAT",
+        "1310": "TDS receivable",
+        "1500": "Fixed assets",
+        "1510": "Accumulated depreciation",
+    },
+    "Liability": {
+        "2000": "Accounts payable",
+        "2100": "Output VAT",
+        "2200": "TDS payable",
+        "2300": "Loans payable",
+    },
+    "Equity": {"3000": "Owner’s capital", "3100": "Retained earnings", "3200": "Drawings"},
+    "Income": {"4000": "Sales revenue", "4100": "Other income"},
+    "Expense": {
+        "5000": "Cost of goods sold",
+        "5100": "Purchases & services",
+        "5200": "Salaries",
+        "5300": "Rent",
+        "5400": "Utilities",
+        "5500": "Office expenses",
+        "5600": "Transport",
+        "5700": "Depreciation",
+        "5900": "Other expenses",
+    },
+}
+CONTROL = {"1100", "1200", "1300", "1310", "2000", "2100", "5000"}
+PREFIX = dict(
+    sale="INV",
+    purchase="BILL",
+    receipt="REC",
+    payment="PAY",
+    expense="EXP",
+    journal="JV",
+    reversal="REV",
+    quote="QT",
+    pos="POS",
+    payroll="SAL",
+    asset="FA",
+    depreciation="DEP",
+)
+LIMIT = 10**13
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def field(data, name, limit, required=True):
+    v = data.get(name, "")
+    require(
+        isinstance(v, str) and len(v.strip()) <= limit and (not required or v.strip()),
+        f"Check {name} (maximum {limit} characters).",
+    )
+    return v.strip()
+
+
+def amount(v, scale=100):
+    try:
+        x = Decimal(str(v or 0))
+        require(
+            x.is_finite()
+            and 0 <= x <= LIMIT / scale
+            and len(x.as_tuple().digits) < 22
+            and x.as_tuple().exponent >= -10,
+            "Enter a valid positive amount within range.",
+        )
+        value = x * scale
+        require(value == int(value), f"Use up to {len(str(scale)) - 1} decimal places.")
+        return int(value)
+    except InvalidOperation:
+        raise ValueError("Invalid number.")
+
+
+def rounded(top, bottom):
+    return (top + bottom // 2) // bottom
+
+
+def pan(data):
+    value = field(data, "pan", 9, False)
+    require(not value or re.fullmatch("[0-9]{9}", value), "PAN must have nine digits.")
+    return value
+
+
+def read_day(v):
+    try:
+        d = date.fromisoformat(v)
+        bs.date.from_datetime_date(d)
+        return d
+    except (ValueError, TypeError, OverflowError, IndexError):
+        raise ValueError("Enter a supported calendar date.")
+
+
+def fetch(model, company, pk):
+    require(str(pk).isdigit() and len(str(pk)) < 16, "Choose a valid record.")
+    item = model.objects.filter(company=company, pk=pk).first()
+    require(item is not None, "Record unavailable in this company.")
+    return item
+
+
+def company_values(data):
+    vat = amount(data.get("vat", "13"))
+    require(vat <= 10000, "VAT must be between 0 and 100%.")
+    return dict(
+        name=field(data, "name", 120),
+        pan=pan(data),
+        address=field(data, "address", 180, False),
+        vat=vat,
+    )
+
+
+@transaction.atomic
+def create_company(user, data):
+    c = Company.objects.create(**company_values(data))
+    Membership.objects.create(company=c, user=user, role="Owner")
+    Account.objects.bulk_create(
+        [
+            Account(company=c, code=k, name=v, kind=kind)
+            for kind, accounts in CHART.items()
+            for k, v in accounts.items()
+        ]
+    )
+    Event.objects.create(company=c, user=user, message="Created company " + c.name)
+    return c
+
+
+def remaining(doc):
+    paid = (
+        doc.settlements.filter(payment__reversal__isnull=True).aggregate(total=Sum("amount"))[
+            "total"
+        ]
+        or 0
+    )
+    return doc.total - paid
+
+
+def stock(product, day):
+    summary = product.movement_set.aggregate(
+        q=Sum("quantity"), v=Sum("value"), last=Max("document__day")
+    )
+    require(
+        not summary["last"] or summary["last"] <= day,
+        f"{product.sku} has later stock activity. Use a later date.",
+    )
+    return summary["q"] or 0, summary["v"] or 0
+
+
+def lines(data):
+    rows = data.get("lines")
+    require(
+        isinstance(rows, list)
+        and 1 <= len(rows) <= 100
+        and all(isinstance(row, dict) for row in rows),
+        "Enter between 1 and 100 lines.",
+    )
+    return rows
+
+
+def post(c, user, kind, data):
+    require(kind in PREFIX, "Unknown voucher.")
+    day = read_day(data.get("day"))
+    require(day <= localdate(), "Posting date cannot be in the future.")
+    require(not c.lock or day > c.lock, "That period is locked.")
+    accounts = {a.code: a for a in c.account_set.all()}
+    cash = data.get("cash", "1010")
+    require(cash in ("1000", "1010"), "Select cash or bank.")
+    memo = field(data, "memo", 350, False)
+    party = due = original = source = None
+    moves = []
+    entries = []
+    allocations = []
+    info = {}
+    tax = 0
+    if kind in ("sale", "purchase", "receipt", "payment", "quote") or (
+        kind == "pos" and data.get("party")
+    ):
+        party = fetch(Party, c, data.get("party"))
+        require(
+            party.kind == ("supplier" if kind in ("purchase", "payment") else "customer"),
+            "Incorrect party type.",
+        )
+    if kind in ("sale", "purchase", "quote", "pos"):
+        require(
+            data.get("expected_vat", c.vat) == c.vat,
+            "The company VAT rate changed. Reload and review the transaction.",
+        )
+        purchase = kind == "purchase"
+        if kind != "pos":
+            due = read_day(data.get("due") or str(day))
+            require(due >= day, "Due date precedes document date.")
+        if kind == "sale" and data.get("source"):
+            source = fetch(Document, c, data["source"])
+            require(
+                source.kind == "quote"
+                and source.party == party
+                and not hasattr(source, "conversion")
+                and source.day <= day,
+                "Select an available quotation for this customer.",
+            )
+        if purchase:
+            ref = field(data, "reference", 60)
+            require(
+                not c.document_set.filter(
+                    kind="purchase", party=party, data__reference__iexact=ref, reversal__isnull=True
+                ).exists(),
+                "Supplier bill reference already posted.",
+            )
+            info["reference"] = ref
+        info.update(lines=[], vat=c.vat)
+        total = 0
+        seen = set()
+        for row in lines(data):
+            p = fetch(Product, c, row.get("product"))
+            require(p.pk not in seen, "Combine repeated products into one line.")
+            seen.add(p.pk)
+            q = amount(row.get("qty"), 1000)
+            price = amount(row.get("price"))
+            gross = rounded(q * price, 1000)
+            discount = amount(row.get("discount"))
+            net = gross - discount
+            require(
+                0 < net <= LIMIT,
+                "Enter positive quantity and price, with discount below line value.",
+            )
+            vat = rounded(net * c.vat, 10000) if p.taxable else 0
+            total += net + vat
+            tax += vat
+            info["lines"].append(
+                dict(
+                    product=p.pk,
+                    name=p.name,
+                    unit=p.unit,
+                    qty=q,
+                    price=price,
+                    discount=discount,
+                    net=net,
+                    tax=vat,
+                    taxable=p.taxable,
+                )
+            )
+            if kind == "quote":
+                continue
+            if purchase:
+                entries.append(("1200" if p.stock else "5100", net))
+            else:
+                entries.append(("4000", -net))
+            if p.stock:
+                units, value = stock(p, day)
+                if purchase:
+                    moves.append((p, q, net))
+                else:
+                    require(units >= q, f"Insufficient stock for {p.name}.")
+                    cost = rounded(value * q, units)
+                    entries.extend([("5000", cost), ("1200", -cost)])
+                    moves.append((p, -q, -cost))
+        if purchase:
+            entries.extend([("1300", tax), ("2000", -total)])
+        elif kind != "quote":
+            entries.extend([("2100", -tax), (cash if kind == "pos" else "1100", total)])
+    elif kind in ("payment", "receipt"):
+        outgoing = kind == "payment"
+        total = 0
+        seen = set()
+        for row in lines(data):
+            bill = fetch(Document, c, row.get("invoice"))
+            require(
+                bill.party == party
+                and bill.kind == ("purchase" if outgoing else "sale")
+                and bill.day <= day
+                and not hasattr(bill, "reversal")
+                and bill.id not in seen,
+                "Select distinct open invoices with valid dates for this party.",
+            )
+            seen.add(bill.id)
+            value = amount(row.get("amount"))
+            require(0 < value <= remaining(bill), "Allocation exceeds balance or is zero.")
+            total += value
+            allocations.append((bill, value))
+        tds = amount(data.get("tds"))
+        require(tds < total, "Withholding must be less than the amount settled.")
+        info["tds"] = tds
+        entries = (
+            [("2000", total), (cash, tds - total), ("2200", -tds)]
+            if outgoing
+            else [("1100", -total), (cash, total - tds), ("1310", tds)]
+        )
+    elif kind == "depreciation":
+        asset = fetch(Document, c, data.get("asset"))
+        require(
+            asset.kind == "asset" and asset.day <= day and not hasattr(asset, "reversal"),
+            "Choose an active asset.",
+        )
+        previous = c.document_set.filter(
+            kind="depreciation", data__asset=asset.pk, reversal__isnull=True
+        )
+        index = previous.count() + 1
+        months = (day.year - asset.day.year) * 12 + day.month - asset.day.month
+        require(
+            index <= asset.data["life"]
+            and months >= index
+            and not previous.filter(day__gt=day).exists(),
+            "No installment due. Depreciation starts in the month after acquisition.",
+        )
+        basis = asset.total - asset.data["residual"]
+        total = rounded(basis * index, asset.data["life"]) - rounded(
+            basis * (index - 1), asset.data["life"]
+        )
+        info.update(asset=asset.pk, installment=index)
+        memo = f"{asset.number} · {asset.memo[:200]} · installment {index}"
+        entries = [("5700", total), ("1510", -total)]
+    elif kind in ("expense", "asset", "payroll"):
+        total = amount(data.get("amount"))
+        if kind == "asset":
+            life = amount(data.get("life"), 1)
+            residual = amount(data.get("residual"))
+            require(
+                1 <= life <= 1200 and total - residual >= life,
+                "Check useful life and residual value.",
+            )
+            info.update(life=life, residual=residual)
+        if kind == "payroll" and data.get("employee"):
+            employee = fetch(Employee, c, data["employee"])
+            period = field(data, "period", 7)
+            read_day(period + "-01")
+            require(
+                not c.document_set.filter(
+                    kind=kind,
+                    data__employee=employee.pk,
+                    data__period=period,
+                    reversal__isnull=True,
+                ).exists(),
+                "Salary already paid for this month.",
+            )
+            info.update(employee=employee.pk, period=period)
+            memo = f"{employee.name} · {period} {memo}"[:350]
+        code = {"asset": "1500", "payroll": "5200"}.get(kind, data.get("account"))
+        require(
+            kind != "expense"
+            or (code in accounts and accounts[code].kind == "Expense" and code not in CONTROL),
+            "Select a valid expense account.",
+        )
+        require(memo, "Add a description.")
+        tds = amount(data.get("tds"))
+        require(tds < total, "Withholding must be less than the amount.")
+        info["tds"] = tds
+        entries = [(code, total), (cash, tds - total), ("2200", -tds)]
+    elif kind == "journal":
+        require(memo, "Enter a journal description.")
+        total = 0
+        for row in lines(data):
+            code = row.get("account")
+            require(
+                code in accounts and code not in CONTROL,
+                "Use dedicated vouchers for control accounts.",
+            )
+            dr = amount(row.get("debit"))
+            cr = amount(row.get("credit"))
+            require(bool(dr) != bool(cr), "Each line needs either a debit or a credit.")
+            entries.append((code, dr - cr))
+            total += dr
+        require(len(set(k for k, v in entries)) >= 2, "Choose at least two accounts.")
+    else:
+        original = fetch(Document, c, data.get("original"))
+        require(
+            memo
+            and original.kind not in ("reversal", "quote")
+            and original.day <= day
+            and not hasattr(original, "reversal"),
+            "Check reversal reason, document and date.",
+        )
+        require(
+            not original.settlements.filter(payment__reversal__isnull=True).exists(),
+            "Reverse applied payments first.",
+        )
+        require(
+            not original.entries.filter(cleared__isnull=False).exists(),
+            "Unclear the bank entry first.",
+        )
+        if original.kind in ("asset", "depreciation"):
+            asset_id = original.pk if original.kind == "asset" else original.data["asset"]
+            require(
+                not c.document_set.filter(
+                    kind="depreciation",
+                    data__asset=asset_id,
+                    id__gt=original.id,
+                    reversal__isnull=True,
+                ).exists(),
+                "Reverse later depreciation first.",
+            )
+        for m in original.moves.select_related("product"):
+            units, value = stock(m.product, day)
+            require(
+                not m.product.movement_set.filter(id__gt=m.id)
+                .exclude(document__kind="reversal")
+                .filter(document__reversal__isnull=True)
+                .exists(),
+                "Reverse subsequent stock movements first.",
+            )
+            require(
+                units >= m.quantity and value >= m.value, "Stock reversal would create a deficit."
+            )
+            moves.append((m.product, -m.quantity, -m.value))
+        total, tax, party = original.total, original.tax, original.party
+        entries = [(e.account.code, -e.amount) for e in original.entries.select_related("account")]
+        info["original"] = original.number
+    require(0 < total <= LIMIT, "Document total out of range.")
+    require(
+        (kind == "quote" or entries) and sum(v for _, v in entries) == 0,
+        "Debits and credits must balance.",
+    )
+    number = f"{PREFIX[kind]}-{c.document_set.filter(kind=kind).count() + 1:05d}"
+    info["issuer"] = [c.name, c.pan, c.address]
+    if party:
+        info["party"] = [party.name, party.pan, party.address]
+    doc = Document.objects.create(
+        company=c,
+        kind=kind,
+        day=day,
+        due=due,
+        number=number,
+        party=party,
+        author=user,
+        memo=memo,
+        total=total,
+        tax=tax,
+        data=info,
+        reversal_of=original,
+        source=source,
+    )
+    Entry.objects.bulk_create(
+        [Entry(document=doc, account=accounts[k], amount=v) for k, v in entries if v]
+    )
+    Movement.objects.bulk_create(
+        [Movement(document=doc, product=p, quantity=q, value=v) for p, q, v in moves]
+    )
+    Allocation.objects.bulk_create(
+        [Allocation(payment=doc, invoice=bill, amount=v) for bill, v in allocations]
+    )
+    return doc
+
+
+@transaction.atomic
+def execute(user, cid, data):
+    c = Company.objects.get(pk=cid)
+    role = Membership.objects.get(company=c, user=user).role
+    action = field(data, "action", 24)
+    require(role in ("Owner", "Accountant"), "Read-only account.")
+    key = UUID(field(data, "key", 36))
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    prior = Event.objects.filter(company=c, key=key).first()
+    if prior:
+        require(prior.user == user and prior.digest == digest, "Request identifier already used.")
+        return prior.result
+    result = {}
+    if action in ("settings", "lock", "member", "budget", "employee"):
+        require(role == "Owner", "Only the owner can change these settings.")
+    if action == "settings":
+        for k, v in company_values(data).items():
+            setattr(c, k, v)
+        c.save()
+        message = f"Updated company to {c.name}, VAT {c.vat / 100}%"
+    elif action == "lock":
+        day = read_day(data.get("day"))
+        require(
+            day <= localdate() and (not c.lock or day > c.lock),
+            "Choose a later closing date through today.",
+        )
+        c.lock = day
+        c.save()
+        message = f"Locked books through {day}"
+    elif action == "member":
+        from django.contrib.auth.models import User
+
+        name = field(data, "username", 100)
+        member = User.objects.filter(username=name).first()
+        require(member and member != user, "Enter another registered username.")
+        role = data.get("role")
+        require(role in ("Accountant", "Viewer", "Remove"), "Invalid access level.")
+        if role == "Remove":
+            Membership.objects.filter(user=member, company=c).delete()
+        else:
+            Membership.objects.update_or_create(user=member, company=c, defaults={"role": role})
+        message = f"{name} access → {role}"
+    elif action == "budget":
+        current = bs.date.from_datetime_date(localdate())
+        year = current.year - int(current.month < 4)
+        expense = c.account_set.get(code=data.get("account"), kind="Expense")
+        value = amount(data.get("amount"))
+        Budget.objects.update_or_create(
+            company=c, year=year, account=expense, defaults={"amount": value}
+        )
+        message = f"Set {year} budget for {expense.code} to NPR {value / 100:,.2f}"
+    elif action == "employee":
+        employee = Employee.objects.create(
+            company=c,
+            name=field(data, "name", 120),
+            code=field(data, "code", 30),
+            department=field(data, "department", 80),
+            salary=amount(data.get("salary")),
+        )
+        message = f"Added employee {employee.code}"
+    elif action == "party":
+        kind = data.get("kind")
+        require(kind in ("customer", "supplier"), "Invalid party type.")
+        p = Party.objects.create(
+            company=c,
+            kind=kind,
+            name=field(data, "name", 120),
+            pan=pan(data),
+            contact=field(data, "contact", 120, False),
+            address=field(data, "address", 180, False),
+        )
+        message = "Added " + kind + " " + p.name
+        result["id"] = p.id
+    elif action == "product":
+        p = Product.objects.create(
+            company=c,
+            name=field(data, "name", 120),
+            sku=field(data, "sku", 40).upper(),
+            unit=field(data, "unit", 20),
+            price=amount(data.get("price")),
+            stock=data.get("stock") == "yes",
+            taxable=data.get("taxable") == "yes",
+            reorder=amount(data.get("reorder"), 1),
+        )
+        message = "Added item " + p.sku
+        result["id"] = p.id
+    elif action == "account":
+        code = field(data, "code", 12)
+        require(
+            code.isdigit() and data.get("kind") in CHART, "Enter a numeric code and account class."
+        )
+        a = Account.objects.create(
+            company=c, code=code, name=field(data, "name", 100), kind=data["kind"]
+        )
+        message = "Created account " + code + " " + a.name
+    elif action == "clear":
+        e = Entry.objects.get(document__company=c, account__code="1010", pk=data.get("id"))
+        require(
+            data.get("expected_cleared", bool(e.cleared)) == bool(e.cleared),
+            "Clearance changed. Reload the bank register.",
+        )
+        require(not c.lock or e.document.day > c.lock, "That period is locked.")
+        e.cleared = None if e.cleared else read_day(data.get("day"))
+        require(
+            not e.cleared or e.document.day <= e.cleared <= localdate(), "Invalid statement date."
+        )
+        e.save(update_fields=["cleared"])
+        message = f"{e.document.number} bank clearance → {e.cleared or 'open'}"
+    else:
+        doc = post(c, user, action, data)
+        result["doc"] = doc.pk
+        message = f"Posted {doc.number} • NPR {doc.total / 100:,.2f}"
+    Event.objects.create(
+        company=c, user=user, message=message, key=key, digest=digest, result=result
+    )
+    return result

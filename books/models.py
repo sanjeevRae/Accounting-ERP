@@ -1,0 +1,140 @@
+from django.contrib.auth.models import User
+from django.db import models
+from django.db.models import Q
+
+
+class Company(models.Model):
+    name = models.CharField(max_length=120)
+    pan = models.CharField(max_length=9, blank=True)
+    address = models.CharField(max_length=180, blank=True)
+    lock = models.DateField(null=True)
+    vat = models.PositiveIntegerField(default=1300)  # basis points
+
+
+class Membership(models.Model):
+    user = models.ForeignKey(User, on_delete=models.PROTECT)
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+    role = models.CharField(max_length=20)
+
+    class Meta:
+        unique_together = ("company", "user")
+
+
+class Owned(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.PROTECT)
+
+    class Meta:
+        abstract = True
+
+
+class Account(Owned):
+    code = models.CharField(max_length=12)
+    name = models.CharField(max_length=100)
+    kind = models.CharField(max_length=20)
+
+    class Meta:
+        unique_together = (("company", "code"), ("company", "name"))
+
+
+class Party(Owned):
+    name = models.CharField(max_length=120)
+    kind = models.CharField(max_length=12)
+    pan = models.CharField(max_length=9, blank=True)
+    contact = models.CharField(max_length=120, blank=True)
+    address = models.CharField(max_length=180, blank=True)
+
+    class Meta:
+        unique_together = ("company", "name")
+
+
+class Product(Owned):
+    sku = models.CharField(max_length=40)
+    name = models.CharField(max_length=120)
+    unit = models.CharField(max_length=20)
+    price = models.PositiveBigIntegerField()
+    taxable = models.BooleanField()
+    stock = models.BooleanField()
+    reorder = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = ("company", "sku")
+
+
+class Document(Owned):
+    number = models.CharField(max_length=30)
+    kind = models.CharField(max_length=20)
+    day = models.DateField()
+    due = models.DateField(null=True)
+    party = models.ForeignKey(Party, null=True, on_delete=models.PROTECT)
+    memo = models.CharField(max_length=350, blank=True)
+    total = models.PositiveBigIntegerField()
+    tax = models.PositiveBigIntegerField(default=0)
+    data = models.JSONField(default=dict)
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    reversal_of = models.OneToOneField(
+        "self", null=True, on_delete=models.PROTECT, related_name="reversal"
+    )
+    source = models.OneToOneField(
+        "self", null=True, on_delete=models.PROTECT, related_name="conversion"
+    )
+
+    class Meta:
+        unique_together = ("company", "number")
+        indexes = [models.Index(fields=["company", "day"])]
+
+
+class Entry(models.Model):
+    document = models.ForeignKey(Document, related_name="entries", on_delete=models.PROTECT)
+    account = models.ForeignKey(Account, on_delete=models.PROTECT)
+    amount = models.BigIntegerField()  # positive debit, negative credit, in paisa
+    cleared = models.DateField(null=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=~Q(amount=0), name="nonzero_entry")]
+
+
+class Movement(models.Model):
+    document = models.ForeignKey(Document, related_name="moves", on_delete=models.PROTECT)
+    product = models.ForeignKey(Product, on_delete=models.PROTECT)
+    quantity = models.BigIntegerField()  # thousandths of a unit
+    value = models.BigIntegerField()
+
+
+class Allocation(models.Model):
+    payment = models.ForeignKey(Document, on_delete=models.PROTECT, related_name="allocations")
+    invoice = models.ForeignKey(Document, on_delete=models.PROTECT, related_name="settlements")
+    amount = models.PositiveBigIntegerField()
+
+    class Meta:
+        unique_together = ("payment", "invoice")
+
+
+class Event(Owned):
+    user = models.ForeignKey(User, on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+    message = models.CharField(max_length=500)
+    key = models.UUIDField(null=True)
+    digest = models.CharField(max_length=64, blank=True)
+    result = models.JSONField(default=dict)
+
+    class Meta:
+        unique_together = ("company", "key")
+
+
+class Budget(Owned):
+    account = models.ForeignKey(Account, on_delete=models.PROTECT)
+    year = models.PositiveIntegerField()
+    amount = models.PositiveBigIntegerField()
+
+    class Meta:
+        unique_together = ("company", "account", "year")
+
+
+class Employee(Owned):
+    code = models.CharField(max_length=30)
+    name = models.CharField(max_length=120)
+    department = models.CharField(max_length=80)
+    salary = models.PositiveBigIntegerField()
+
+    class Meta:
+        unique_together = ("company", "code")

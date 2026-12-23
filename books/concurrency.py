@@ -1,0 +1,85 @@
+"""Run with python -m books.concurrency against an isolated, file-backed database."""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from uuid import uuid4
+
+import django
+from django.conf import settings
+from django.core.management import call_command
+from django.db import connections
+from django.utils.timezone import localdate
+
+
+def exercise():
+    from django.contrib.auth.models import User
+
+    from books.engine import create_company, execute
+    from books.models import Document
+
+    user = User.objects.create_user("test-user")
+    company = create_company(user, {"name": "Concurrency check"})
+
+    def dispatch(**fields):
+        return execute(user, company.id, {"day": str(localdate()), "key": str(uuid4()), **fields})
+
+    def race(fn):
+        sync = Barrier(4)
+
+        def worker(i):
+            try:
+                sync.wait(timeout=10)
+                return fn(i)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(worker, range(4)))
+
+    customer = dispatch(action="party", kind="customer", name="Customer")["id"]
+    product = dispatch(action="product", sku="S", unit="hour", name="Service", price=100)["id"]
+
+    def sale(_):
+        return dispatch(
+            action="sale", party=customer, lines=[dict(product=product, qty=1, price=100)]
+        )["doc"]
+
+    invoices = race(sale)
+    assert Document.objects.filter(pk__in=invoices).values("number").distinct().count() == 4
+
+    def settle(idx, key):
+        try:
+            return dispatch(
+                action="receipt",
+                party=customer,
+                key=key,
+                lines=[dict(invoice=invoices[idx], amount=100)],
+            )["doc"]
+        except ValueError as e:
+            if "exceeds balance" not in str(e):
+                raise
+            return None
+
+    requests = race(lambda _: settle(0, str(uuid4())))
+    assert requests.count(None) == 3
+    replay_key = str(uuid4())
+    retries = race(lambda _: settle(1, replay_key))
+    assert None not in retries and len(set(retries)) == 1
+    assert Document.objects.count() == 6
+    call_command("verify_books")
+    print("Concurrent numbering, overpayment protection and idempotency passed.")
+
+
+if __name__ == "__main__":
+    os.environ["DJANGO_SETTINGS_MODULE"] = "khata.settings"
+    with TemporaryDirectory() as tmp:
+        settings.DATABASES["default"]["NAME"] = Path(tmp) / "race.sqlite3"
+        django.setup()
+        call_command("migrate", verbosity=0)
+        try:
+            exercise()
+        finally:
+            connections.close_all()

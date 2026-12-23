@@ -1,0 +1,425 @@
+"use strict";
+function input(
+  name,
+  label,
+  value = "",
+  type = "text",
+  extra = "",
+  optional = false,
+) {
+  return `<label>${label}<input type="${type}" name="${name}" value="${esc(value)}" ${type === "number" ? 'min="0" step="0.01" inputmode="decimal"' : ""} ${extra} ${optional ? "" : "required"}></label>`;
+}
+function select(name, label, opts, v = "", placeholder = "Select…") {
+  return `<label>${label}<select name="${name}" required>${placeholder ? `<option value="">${placeholder}</option>` : ""}${opts.map(([k, l]) => `<option value="${esc(k)}" ${v == k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
+}
+const hidden = (k, v) => `<input type="hidden" name="${k}" value="${esc(v)}">`;
+const panField = (value) =>
+  input(
+    "pan",
+    "PAN (optional)",
+    value,
+    "text",
+    'maxlength="9" pattern="[0-9]{9}"',
+    true,
+  );
+const address = (value) =>
+  input("address", "Address (optional)", value, "text", "maxlength=180", true);
+const companyFields = (c = {}) =>
+  input("name", "Company name", c.name) +
+  panField(c.pan) +
+  address(c.address) +
+  input(
+    "vat",
+    "Default VAT (%)",
+    c.vat == null ? 13 : c.vat / 100,
+    "number",
+    'max="100"',
+  );
+const todayField = (name = "day", label = "Posting date") =>
+  input(name, label, S.today, "date", 'max="' + S.today + '"');
+const cashField = () =>
+  select(
+    "cash",
+    "Cash / bank",
+    [
+      ["1010", "Bank"],
+      ["1000", "Cash on hand"],
+    ],
+    "1010",
+    "",
+  );
+const tdsField = () => input("tds", "TDS amount (NPR)", 0, "number");
+const memoField = (optional) =>
+  `<div class="full">${input("memo", optional ? "Notes (optional)" : "Description", "", "text", "maxlength=350", optional)}</div>`;
+const controls = ["1100", "1200", "1300", "1310", "2000", "2100", "5000"];
+const accounts = (kind) =>
+  S.accounts
+    .filter((a) => !controls.includes(a.code) && (!kind || a.kind === kind))
+    .map((a) => [a.code, a.code + " · " + a.name]);
+const yn = [
+  ["yes", "Yes"],
+  ["no", "No"],
+];
+function auth(mode = "login") {
+  const register = mode === "register",
+    company = !S.guest;
+  $("#app").innerHTML =
+    `<div class="auth"><article>${brand}<h1>${company ? "Create a company" : register ? "Set up your books" : "Sign in"}</h1><form data-type="${company ? "company" : mode}">
+ ${company ? "" : input("username", "Username", "", "text", "autocomplete=username") + input("password", "Password", "", "password", register ? "autocomplete=new-password" : "autocomplete=current-password")}
+ ${company || register ? companyFields() : ""}<div class="error" role="alert"></div><button class="primary">${company ? "Create company" : register ? "Create account" : "Sign in"}</button>
+ </form>${company ? button("Sign out", "logout", "", "link") : button(register ? "Already registered? Sign in" : "Create an account", "auth:" + (register ? "login" : "register"), "", "link")}</article></div>`;
+}
+function form(kind, id) {
+  const original = S.d[id];
+  const titles = {
+    employee: "Add employee",
+    budget: "Set annual expense budget",
+    account: "Add account",
+    party: "Add contact",
+    product: "Add item",
+    settings: "Edit company",
+    company: "New company",
+    lock: "Lock accounting period",
+    clear: "Bank reconciliation",
+    member: "Manage access",
+  };
+  const invoice = ["sale", "purchase", "pos", "quote"].includes(kind);
+  const settle = ["receipt", "payment"].includes(kind);
+  if (kind === "pick") {
+    show(
+      "New transaction",
+      `<div class="choices two">${Object.entries(kinds)
+        .filter(([k]) => !["reversal", "depreciation"].includes(k))
+        .map(([k, n]) => button(n, "new:" + k, glyphs[k]))
+        .join("")}</div>`,
+    );
+    return;
+  }
+  let body = "",
+    submit = kinds[kind] ? "Post transaction" : "Save";
+  if (invoice || settle) {
+    const supplier = ["purchase", "payment"].includes(kind);
+    const parties = S.parties.filter(
+      (p) =>
+        p.kind === (supplier ? "supplier" : "customer") &&
+        (!settle || S.open.some((d) => d.party === p.id)),
+    );
+    if ((kind !== "pos" && !parties.length) || (invoice && !S.items.length)) {
+      const needParty = kind !== "pos" && !parties.length;
+      show(
+        kinds[kind],
+        settle
+          ? `<p>No outstanding ${supplier ? "bills" : "invoices"} to settle.</p>${create(supplier ? "purchase" : "sale")}`
+          : `<p>Add ${needParty ? (supplier ? "a supplier" : "a customer") : "an item or service"} first.</p>${create(needParty ? "party" : "product", needParty ? "Add contact" : "Add item")}`,
+      );
+      return;
+    }
+    body +=
+      kind === "pos"
+        ? cashField()
+        : select(
+            "party",
+            supplier ? "Supplier" : "Customer",
+            parties.map((p) => [p.id, p.name]),
+            original?.party,
+          );
+    body += todayField();
+    if (invoice) {
+      if (kind !== "pos")
+        body += input(
+          "due",
+          kind === "quote" ? "Valid through" : "Due date",
+          shift(S.today, 30),
+          "date",
+        );
+      if (supplier) body += input("reference", "Supplier bill no.");
+      if (original) body += hidden("source", id);
+      body +=
+        '<div class="full"><div id="lines"></div>' +
+        button("Add line", "add", "plus", "link") +
+        '</div><div class="full summary"></div>';
+      if (kind === "quote") submit = "Save quotation";
+      body += memoField(true);
+    } else
+      body +=
+        cashField() +
+        tdsField() +
+        '<div class="full" id="lines"></div><div class="full summary"></div>' +
+        memoField(true);
+  } else if (kind === "journal") {
+    body =
+      todayField() +
+      memoField(false) +
+      '<div class="full"><div id="lines"></div>' +
+      button("Add line", "add", "plus", "link") +
+      '</div><div class="full summary"></div>';
+  } else if (kind === "employee") {
+    body =
+      input("name", "Full name") +
+      input("code", "Employee ID") +
+      input("department", "Department") +
+      input("salary", "Monthly salary (NPR)", "", "number");
+  } else if (kind === "budget") {
+    body =
+      select(
+        "account",
+        "Expense account",
+        S.accounts
+          .filter((a) => a.kind === "Expense")
+          .map((a) => [a.code, a.name]),
+      ) + input("amount", "Budget for FY " + S.fyLabel, "", "number");
+  } else if (kind === "depreciation") {
+    body =
+      hidden("asset", id) +
+      todayField() +
+      `<p>Post the next straight-line installment on ${esc(original.memo)}. Cost NPR ${fmt(original.total)}, residual NPR ${fmt(original.data.residual)}, life ${original.data.life} months.</p>`;
+  } else if (["expense", "asset", "payroll"].includes(kind)) {
+    body =
+      todayField() +
+      cashField() +
+      input("amount", "Gross amount (NPR)", "", "number") +
+      tdsField() +
+      (kind === "expense"
+        ? select("account", "Category", accounts("Expense"))
+        : "") +
+      memoField(false);
+    if (kind === "asset")
+      body +=
+        input("life", "Useful life (months)", 60, "number", 'max="1200"') +
+        input("residual", "Residual value (NPR)", 0, "number");
+    if (kind === "payroll" && id) {
+      const employee = S.staff.find((e) => e.id == id);
+      body =
+        hidden("employee", id) +
+        input("period", "Salary month (AD)", S.today.slice(0, 7), "month") +
+        body
+          .replace(
+            'name="amount" value=""',
+            'name="amount" value="' + employee.salary / 100 + '"',
+          )
+          .replace(memoField(false), memoField(true));
+      titles.payroll = "Salary · " + esc(employee.name);
+    }
+  } else if (kind === "reversal") {
+    body =
+      hidden("original", id) +
+      `<p class="full">Reverse ${original.number} for NPR ${fmt(original.total)} with an offsetting entry. The original stays in your books.</p>` +
+      todayField() +
+      input("memo", "Reason");
+    submit = "Post reversal";
+  } else if (kind === "account") {
+    body =
+      input(
+        "code",
+        "Account code",
+        "",
+        "text",
+        'pattern="[0-9]+" maxlength=12',
+      ) +
+      input("name", "Account name") +
+      select(
+        "kind",
+        "Class",
+        ["Asset", "Liability", "Equity", "Income", "Expense"].map((k) => [
+          k,
+          k,
+        ]),
+      );
+  } else if (kind === "party") {
+    body =
+      select(
+        "kind",
+        "Type",
+        [
+          ["customer", "Customer"],
+          ["supplier", "Supplier"],
+        ],
+        tab === "Suppliers" || page === "purchases" ? "supplier" : "customer",
+        "",
+      ) +
+      input("name", "Name") +
+      panField() +
+      input("contact", "Phone / email", "", "text", "", true) +
+      address();
+  } else if (kind === "product") {
+    body =
+      input("name", "Name") +
+      input("sku", "SKU") +
+      select("stock", "Track inventory", yn, "yes", "") +
+      input("unit", "Unit", "pcs") +
+      input("price", "Selling price (NPR)", "", "number") +
+      select("taxable", "Apply VAT", yn, "yes", "") +
+      input("reorder", "Low stock threshold", 0, "number");
+  } else if (kind === "clear") {
+    const e = S.entries.find((e) => e.id == id);
+    body =
+      hidden("id", id) +
+      `<p class="full">${e.doc.number} · NPR ${fmt(e.amount)}</p>` +
+      (e.cleared
+        ? "Remove bank clearance?"
+        : todayField("day", "Statement date"));
+  } else if (kind === "settings" || kind === "company")
+    body = companyFields(kind === "settings" ? S.company : {});
+  else if (kind === "lock") {
+    body =
+      '<p class="full">Permanently block postings and bank clearance changes through this date, inclusive. Reconcile the period first.</p>' +
+      todayField("day", "Lock through");
+    submit = "Confirm lock";
+  } else if (kind === "member") {
+    body =
+      input("username", "Registered username") +
+      select(
+        "role",
+        "Access",
+        ["Viewer", "Accountant", "Remove"].map((k) => [k, k]),
+      );
+  }
+  show(
+    titles[kind] || kinds[kind],
+    `<form data-type="${kind}"><div class="fields">${body}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
+    invoice || settle || kind === "journal",
+  );
+  if (invoice) {
+    if (original) original.data.lines.forEach((r) => addLine(r));
+    else addLine();
+  }
+  if (kind === "journal") {
+    addLine();
+    addLine();
+  }
+  if (settle) allocations(id);
+}
+function allocations(id) {
+  const selected = $('[name="party"]').value;
+  $("#lines").innerHTML =
+    S.open
+      .filter((d) => d.party == selected)
+      .map(
+        (d) =>
+          `<div class="line allocation">${hidden("invoice", d.id)}<span>${d.number} · Due ${d.due}<br>Outstanding ${fmt(d.balance)}</span>${input("amount", "Apply (NPR)", d.id == id ? d.balance / 100 : "", "number", 'max="' + d.balance / 100 + '"', true)}</div>`,
+      )
+      .join("") || "<p>Choose a contact to allocate payment.</p>";
+  calculate();
+}
+function addLine(r) {
+  const journal = $("form").dataset.type === "journal";
+  const fields = journal
+    ? select("account", "Account", accounts()) +
+      input("debit", "Debit", "", "number", "", true) +
+      input("credit", "Credit", "", "number", "", true)
+    : select(
+        "product",
+        "Item",
+        S.items.map((p) => [p.id, p.name]),
+        r?.product,
+      ) +
+      input(
+        "qty",
+        "Quantity",
+        r ? r.qty / 1000 : 1,
+        "number",
+        'data-qty="true"',
+      ) +
+      input("price", "Rate", r ? r.price / 100 : "", "number") +
+      input("discount", "Discount", r ? r.discount / 100 : 0, "number");
+  $("#lines").insertAdjacentHTML(
+    "beforeend",
+    `<div class="line ${journal ? "journal" : ""}">${fields}${button("", "remove", "trash-2", "bare")}</div>`,
+  );
+  $$("[data-qty]").forEach((t) => (t.step = "0.001"));
+  calculate();
+  icons();
+}
+function rows() {
+  return $$(".line").map((l) =>
+    Object.fromEntries(
+      [...l.querySelectorAll("[name]")].map((t) => [t.name, t.value]),
+    ),
+  );
+}
+function calculate() {
+  const box = $(".summary");
+  if (!box) return;
+  const type = $("form").dataset.type,
+    lines = rows();
+  const cents = (x) => Math.round((Number(x) || 0) * 100);
+  if (type === "journal")
+    box.textContent =
+      "Debit " +
+      fmt(sum(lines, (l) => cents(l.debit))) +
+      "  ·  Credit " +
+      fmt(sum(lines, (l) => cents(l.credit)));
+  else if (["payment", "receipt"].includes(type))
+    box.textContent =
+      "Net transfer NPR " +
+      fmt(sum(lines, (l) => cents(l.amount)) - cents($("[name=tds]").value));
+  else {
+    let net = 0,
+      vat = 0;
+    for (const l of lines) {
+      const amount =
+        Math.round((Math.round(Number(l.qty) * 1000) * cents(l.price)) / 1000) -
+        cents(l.discount);
+      net += amount;
+      if (S.i[l.product]?.taxable)
+        vat += Math.round((amount * S.company.vat) / 10000);
+    }
+    box.textContent =
+      "Net " +
+      fmt(net) +
+      "   ·   VAT " +
+      fmt(vat) +
+      "   ·   Total NPR " +
+      fmt(net + vat);
+  }
+}
+document.addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.name === "product" && t.value)
+    t.closest(".line").querySelector("[name=price]").value =
+      S.i[t.value].price / 100;
+  if (
+    t.name === "party" &&
+    ["payment", "receipt"].includes(t.form.dataset.type)
+  )
+    allocations();
+  if (t.form) calculate();
+});
+document.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target,
+    submit = form.querySelector("button.primary"),
+    error = form.querySelector(".error");
+  if (submit.disabled) return;
+  const action = form.dataset.type;
+  const data = Object.fromEntries(new FormData(form));
+  if (["purchase", "sale", "quote", "pos"].includes(action))
+    data.expected_vat = S.company.vat;
+  if (action === "clear") data.expected_cleared = !data.day;
+  if ($("#lines")) {
+    $$(".line [name]").forEach((t) => delete data[t.name]);
+    data.lines = rows().filter((l) => !l.invoice || Number(l.amount));
+  }
+  form.dataset.key ||= crypto.randomUUID();
+  submit.disabled = true;
+  error.textContent = "";
+  try {
+    const result = await api({ ...data, action, key: form.dataset.key });
+    if (action === "login" || action === "register") {
+      location.reload();
+      return;
+    }
+    modal.close();
+    modal.replaceChildren();
+    if (action === "company") {
+      page = "dashboard";
+      tab = "";
+    }
+    await refresh();
+    if (result.doc) detail(result.doc);
+    else toast("Saved successfully");
+  } catch (err) {
+    error.textContent = err.message;
+    submit.disabled = false;
+  }
+});
