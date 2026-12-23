@@ -25,6 +25,9 @@ from .models import (
     Movement,
     Party,
     Product,
+    Project,
+    Shift,
+    Warehouse,
 )
 
 CHART = {
@@ -35,6 +38,7 @@ CHART = {
         "1200": "Inventory",
         "1300": "Input VAT",
         "1310": "TDS receivable",
+        "1400": "Supplier advances",
         "1500": "Fixed assets",
         "1510": "Accumulated depreciation",
     },
@@ -43,9 +47,15 @@ CHART = {
         "2100": "Output VAT",
         "2200": "TDS payable",
         "2300": "Loans payable",
+        "2400": "Customer advances",
     },
-    "Equity": {"3000": "Owner’s capital", "3100": "Retained earnings", "3200": "Drawings"},
-    "Income": {"4000": "Sales revenue", "4100": "Other income"},
+    "Equity": {
+        "3000": "Owner’s capital",
+        "3100": "Retained earnings",
+        "3200": "Drawings",
+        "3300": "Opening balance offset",
+    },
+    "Income": {"4000": "Sales revenue", "4100": "Other income", "4200": "Asset disposal gains"},
     "Expense": {
         "5000": "Cost of goods sold",
         "5100": "Purchases & services",
@@ -56,10 +66,37 @@ CHART = {
         "5600": "Transport",
         "5700": "Depreciation",
         "5900": "Other expenses",
+        "5800": "Inventory adjustments",
+        "5901": "Asset disposal losses",
     },
 }
-CONTROL = {"1100", "1200", "1300", "1310", "2000", "2100", "5000"}
+CONTROL = {
+    "1400",
+    "2400",
+    "1500",
+    "1510",
+    "5700",
+    "5800",
+    "5901",
+    "4200",
+    "1100",
+    "1200",
+    "1300",
+    "1310",
+    "2000",
+    "2100",
+    "5000",
+}
 PREFIX = dict(
+    advance="ADV",
+    apply="SET",
+    credit="CN",
+    debit="DN",
+    transfer="TR",
+    count="SC",
+    produce="MO",
+    disposal="DIS",
+    opening="OB",
     sale="INV",
     purchase="BILL",
     receipt="REC",
@@ -147,6 +184,7 @@ def company_values(data):
 @transaction.atomic
 def create_company(user, data):
     c = Company.objects.create(**company_values(data))
+    Warehouse.objects.create(company=c, name="Main")
     Membership.objects.create(company=c, user=user, role="Owner")
     Account.objects.bulk_create(
         [
@@ -169,10 +207,11 @@ def remaining(doc):
     return doc.total - paid
 
 
-def stock(product, day):
-    summary = product.movement_set.aggregate(
-        q=Sum("quantity"), v=Sum("value"), last=Max("document__day")
-    )
+def stock(product, day, warehouse=None):
+    movements = product.movement_set.all()
+    if warehouse is not None:
+        movements = movements.filter(warehouse=warehouse)
+    summary = movements.aggregate(q=Sum("quantity"), v=Sum("value"), last=Max("document__day"))
     require(
         not summary["last"] or summary["last"] <= day,
         f"{product.sku} has later stock activity. Use a later date.",
@@ -191,7 +230,7 @@ def lines(data):
     return rows
 
 
-def post(c, user, kind, data):
+def post(c, user, kind, data, *, order=None):
     require(kind in PREFIX, "Unknown voucher.")
     day = read_day(data.get("day"))
     require(day <= localdate(), "Posting date cannot be in the future.")
@@ -205,6 +244,21 @@ def post(c, user, kind, data):
     entries = []
     allocations = []
     info = {}
+    warehouse = field(data, "warehouse", 60, False) or "Main"
+    require(c.warehouse_set.filter(name=warehouse).exists(), "Unknown warehouse.")
+    if data.get("project"):
+        info["project"] = fetch(Project, c, data["project"]).pk
+    if order:
+        info["order"] = order.pk
+    if kind == "purchase":
+        require(order or not c.require_po, "An approved purchase order is required.")
+    if kind == "pos":
+        shift = Shift.objects.filter(company=c, cashier=user, ended=None).first()
+        if shift:
+            require(day == localdate(), "Register sales must use today’s date.")
+            info["shift"] = shift.pk
+    if kind in ("sale", "purchase", "pos", "quote", "transfer", "count", "produce", "opening"):
+        info["warehouse"] = warehouse
     tax = 0
     if kind in ("sale", "purchase", "receipt", "payment", "quote") or (
         kind == "pos" and data.get("party")
@@ -214,7 +268,22 @@ def post(c, user, kind, data):
             party.kind == ("supplier" if kind in ("purchase", "payment") else "customer"),
             "Incorrect party type.",
         )
-    if kind in ("sale", "purchase", "quote", "pos"):
+    from .adjustments import adjustments, extra_voucher
+
+    if kind in adjustments:
+        extra = extra_voucher(c, kind, data, day, warehouse, cash)
+        party, total, tax, entries, moves, allocations, due = (
+            extra.party,
+            extra.total,
+            extra.tax,
+            extra.entries,
+            extra.moves,
+            extra.allocations,
+            extra.due,
+        )
+        info.update(extra.info)
+        memo = extra.memo or memo
+    elif kind in ("sale", "purchase", "quote", "pos"):
         require(
             data.get("expected_vat", c.vat) == c.vat,
             "The company VAT rate changed. Reload and review the transaction.",
@@ -241,6 +310,14 @@ def post(c, user, kind, data):
                 "Supplier bill reference already posted.",
             )
             info["reference"] = ref
+        currency = data.get("currency", "NPR")
+        require(
+            currency in ("NPR", "USD", "INR", "EUR", "GBP", "AUD", "CNY"),
+            "Unsupported invoice currency.",
+        )
+        rate = 1000000 if currency == "NPR" else amount(data.get("rate"), 1000000)
+        require(rate > 0, "Enter a positive exchange rate in NPR.")
+        info.update(currency=currency, rate=rate, foreign_net=0)
         info.update(lines=[], vat=c.vat)
         total = 0
         seen = set()
@@ -250,9 +327,12 @@ def post(c, user, kind, data):
             seen.add(p.pk)
             q = amount(row.get("qty"), 1000)
             price = amount(row.get("price"))
+            require(q > 0 and price > 0, "Check the quantity and unit price.")
             gross = rounded(q * price, 1000)
             discount = amount(row.get("discount"))
-            net = gross - discount
+            foreign = gross - discount
+            info["foreign_net"] += foreign
+            net = rounded(foreign * rate, 1000000)
             require(
                 0 < net <= LIMIT,
                 "Enter positive quantity and price, with discount below line value.",
@@ -280,7 +360,7 @@ def post(c, user, kind, data):
             else:
                 entries.append(("4000", -net))
             if p.stock:
-                units, value = stock(p, day)
+                units, value = stock(p, day, warehouse)
                 if purchase:
                     moves.append((p, q, net))
                 else:
@@ -313,13 +393,31 @@ def post(c, user, kind, data):
             allocations.append((bill, value))
         tds = amount(data.get("tds"))
         require(tds < total, "Withholding must be less than the amount settled.")
+        actual = total - tds
+        if data.get("actual") not in (None, ""):
+            require(
+                len(allocations) == 1 and bill.data.get("currency", "NPR") != "NPR",
+                "Settle a single foreign invoice to record exchange differences.",
+            )
+            actual = amount(data.get("actual"))
+            require(actual > 0, "Enter net funds transferred.")
+        difference = (actual - (total - tds)) * (1 if outgoing else -1)
+        info.update(actual=actual, exchange=difference)
         info["tds"] = tds
         entries = (
-            [("2000", total), (cash, tds - total), ("2200", -tds)]
+            [("2000", total), (cash, -actual), ("2200", -tds)]
             if outgoing
-            else [("1100", -total), (cash, total - tds), ("1310", tds)]
+            else [("1100", -total), (cash, actual), ("1310", tds)]
         )
+        if difference:
+            entries.append(("5900" if difference > 0 else "4100", difference))
     elif kind == "depreciation":
+        require(
+            not c.document_set.filter(
+                kind="disposal", data__asset=int(data.get("asset")), reversal__isnull=True
+            ).exists(),
+            "Asset already disposed.",
+        )
         asset = fetch(Document, c, data.get("asset"))
         require(
             asset.kind == "asset" and asset.day <= day and not hasattr(asset, "reversal"),
@@ -397,6 +495,39 @@ def post(c, user, kind, data):
     else:
         original = fetch(Document, c, data.get("original"))
         require(
+            not c.document_set.filter(
+                kind__in=["credit", "debit"], data__against=original.id, reversal__isnull=True
+            ).exists(),
+            "Reverse related returns first.",
+        )
+        if original.kind in ("asset", "depreciation"):
+            require(
+                not c.document_set.filter(
+                    kind="disposal",
+                    data__asset=original.data.get("asset", original.pk),
+                    reversal__isnull=True,
+                ).exists(),
+                "Reverse disposal first.",
+            )
+        if original.kind in ("credit", "debit"):
+            require(
+                not c.document_set.filter(
+                    kind=original.kind,
+                    data__against=original.data["against"],
+                    data__product=original.data["product"],
+                    id__gt=original.pk,
+                    reversal__isnull=True,
+                ).exists(),
+                "Reverse subsequent returns first.",
+            )
+        if original.data.get("shift"):
+            require(
+                Shift.objects.filter(company=c, pk=original.data["shift"], ended=None).exists(),
+                "Shift is closed. Use a return.",
+            )
+        if original.data.get("project"):
+            info["project"] = original.data["project"]
+        require(
             memo
             and original.kind not in ("reversal", "quote")
             and original.day <= day
@@ -423,9 +554,11 @@ def post(c, user, kind, data):
                 "Reverse later depreciation first.",
             )
         for m in original.moves.select_related("product"):
-            units, value = stock(m.product, day)
+            units, value = stock(m.product, day, m.warehouse)
             require(
-                not m.product.movement_set.filter(id__gt=m.id)
+                not m.product.movement_set.filter(
+                    document_id__gt=original.id, warehouse=m.warehouse
+                )
                 .exclude(document__kind="reversal")
                 .filter(document__reversal__isnull=True)
                 .exists(),
@@ -434,7 +567,7 @@ def post(c, user, kind, data):
             require(
                 units >= m.quantity and value >= m.value, "Stock reversal would create a deficit."
             )
-            moves.append((m.product, -m.quantity, -m.value))
+            moves.append((m.product, -m.quantity, -m.value, m.warehouse))
         total, tax, party = original.total, original.tax, original.party
         entries = [(e.account.code, -e.amount) for e in original.entries.select_related("account")]
         info["original"] = original.number
@@ -443,7 +576,11 @@ def post(c, user, kind, data):
         (kind == "quote" or entries) and sum(v for _, v in entries) == 0,
         "Debits and credits must balance.",
     )
-    number = f"{PREFIX[kind]}-{c.document_set.filter(kind=kind).count() + 1:05d}"
+    prefix = PREFIX[kind]
+    if kind == "opening":
+        kind = "sale" if party.kind == "customer" else "purchase"
+        prefix = PREFIX[kind]
+    number = f"{prefix}-{c.document_set.filter(kind=kind).count() + 1:05d}"
     info["issuer"] = [c.name, c.pan, c.address]
     if party:
         info["party"] = [party.name, party.pan, party.address]
@@ -466,7 +603,12 @@ def post(c, user, kind, data):
         [Entry(document=doc, account=accounts[k], amount=v) for k, v in entries if v]
     )
     Movement.objects.bulk_create(
-        [Movement(document=doc, product=p, quantity=q, value=v) for p, q, v in moves]
+        [
+            Movement(
+                document=doc, product=p, quantity=q, value=v, warehouse=loc[0] if loc else warehouse
+            )
+            for p, q, v, *loc in moves
+        ]
     )
     Allocation.objects.bulk_create(
         [Allocation(payment=doc, invoice=bill, amount=v) for bill, v in allocations]
@@ -476,7 +618,7 @@ def post(c, user, kind, data):
 
 @transaction.atomic
 def execute(user, cid, data):
-    c = Company.objects.get(pk=cid)
+    c = Company.objects.select_for_update().get(pk=cid)
     role = Membership.objects.get(company=c, user=user).role
     action = field(data, "action", 24)
     require(role in ("Owner", "Accountant"), "Read-only account.")
@@ -487,9 +629,25 @@ def execute(user, cid, data):
         require(prior.user == user and prior.digest == digest, "Request identifier already used.")
         return prior.result
     result = {}
-    if action in ("settings", "lock", "member", "budget", "employee"):
+    from .operations import operate, operations
+
+    if action in (
+        "settings",
+        "lock",
+        "member",
+        "budget",
+        "employee",
+        "opening",
+        "payroll",
+        "policy",
+        "warehouse",
+        "project",
+        "count",
+    ):
         require(role == "Owner", "Only the owner can change these settings.")
-    if action == "settings":
+    if action in operations:
+        message, result = operate(c, user, role, action, data)
+    elif action == "settings":
         for k, v in company_values(data).items():
             setattr(c, k, v)
         c.save()
@@ -500,6 +658,9 @@ def execute(user, cid, data):
             day <= localdate() and (not c.lock or day > c.lock),
             "Choose a later closing date through today.",
         )
+        from .reports import snapshot
+
+        result["closed"] = snapshot(c, day)
         c.lock = day
         c.save()
         message = f"Locked books through {day}"
@@ -571,6 +732,7 @@ def execute(user, cid, data):
         message = "Created account " + code + " " + a.name
     elif action == "clear":
         e = Entry.objects.get(document__company=c, account__code="1010", pk=data.get("id"))
+        require(not hasattr(e, "statement"), "Unmatch the bank statement first.")
         require(
             data.get("expected_cleared", bool(e.cleared)) == bool(e.cleared),
             "Clearance changed. Reload the bank register.",
@@ -584,8 +746,22 @@ def execute(user, cid, data):
         message = f"{e.document.number} bank clearance → {e.cleared or 'open'}"
     else:
         doc = post(c, user, action, data)
+        if doc.kind == "reversal":
+            require(
+                role == "Owner" or doc.reversal_of.kind != "payroll",
+                "Payroll requires owner access.",
+            )
         result["doc"] = doc.pk
         message = f"Posted {doc.number} • NPR {doc.total / 100:,.2f}"
+    from .models import Draft
+
+    draft = Draft.objects.filter(membership__company=c, key=key).first()
+    if draft:
+        require(
+            draft.membership.user_id == user.pk and draft.kind == action,
+            "Draft belongs to another operation.",
+        )
+        draft.delete()
     Event.objects.create(
         company=c, user=user, message=message, key=key, digest=digest, result=result
     )

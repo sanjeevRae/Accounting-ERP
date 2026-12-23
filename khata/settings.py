@@ -50,6 +50,19 @@ DATABASES = {
         "OPTIONS": {"transaction_mode": "IMMEDIATE", "timeout": 15},
     }
 }
+if os.getenv("KHATA_POSTGRES") == "1":
+    if DEMO:
+        raise RuntimeError("Demo data uses a separate SQLite database.")
+    # psycopg reads the remaining connection options from libpq (PGHOST, PGUSER, etc.).
+    DATABASES["default"] = {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": os.environ["PGDATABASE"],
+        "CONN_MAX_AGE": 0,
+    }
+if PRODUCTION and not os.getenv("KHATA_HOSTS"):
+    raise RuntimeError("Configure KHATA_HOSTS explicitly.")
+if os.getenv("KHATA_TRUST_PROXY") == "1":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation." + v}
@@ -74,3 +87,5 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = PRODUCTION and os.getenv("KHATA_HSTS_SUBDOMAINS
 SECURE_HSTS_PRELOAD = SECURE_HSTS_INCLUDE_SUBDOMAINS and os.getenv("KHATA_HSTS_PRELOAD") == "1"
 SESSION_COOKIE_AGE = 28800
 CSRF_COOKIE_HTTPONLY = True
+DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
+SECURE_REFERRER_POLICY = "same-origin"

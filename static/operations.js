@@ -1,0 +1,607 @@
+"use strict";
+const extraKinds = {
+  credit: "Credit note",
+  debit: "Debit note",
+  advance: "Advance",
+  apply: "Advance allocation",
+  disposal: "Asset disposal",
+  transfer: "Stock transfer",
+  produce: "Production run",
+  count: "Stock count",
+};
+Object.assign(kinds, extraKinds);
+Object.assign(glyphs, {
+  credit: "file-minus",
+  debit: "file-minus",
+  advance: "wallet",
+  apply: "list-checks",
+  disposal: "archive",
+  transfer: "truck",
+  produce: "factory",
+  count: "clipboard-list",
+});
+const extraTitles = {
+  ...extraKinds,
+  opening: "Opening invoice or bill",
+  warehouse: "Add warehouse",
+  project: "New project",
+  lead: "Add opportunity",
+  stage: "Update opportunity",
+  order: "Submit order",
+  review: "Review order",
+  fulfill: "Fulfill order",
+  policy: "Purchase approval policy",
+  statement: "Import bank statement",
+  match: "Match statement",
+  unmatch: "Remove match",
+  open_shift: "Open register",
+  close_shift: "Close register",
+  evidence: "Attach document",
+  begin_mfa: "Set up an authenticator",
+  confirm_mfa: "Verify authenticator",
+};
+const warehouseField = (name = "warehouse", label = "Warehouse") =>
+  select(
+    name,
+    label,
+    S.warehouses.map((w) => [w, w]),
+    name === "warehouse" ? "Main" : "",
+    name === "warehouse" ? "" : "Select…",
+  );
+const projectField = () =>
+  S.projects.length
+    ? select(
+        "project",
+        "Project / cost centre",
+        [["0", "Unassigned"], ...S.projects.map((p) => [p.id, p.name])],
+        "0",
+        "",
+      )
+    : "";
+const amountField = (name = "amount", label = "Amount (NPR)") =>
+  input(name, label, "", "number");
+const qtyField = (name = "qty", label = "Quantity") =>
+  input(name, label, "", "text", 'inputmode="decimal"');
+const partiesField = () =>
+  select(
+    "party",
+    "Contact",
+    S.parties.map((p) => [p.id, p.name + " · " + p.kind]),
+  );
+const itemField = (name = "product", label = "Item", all = false) =>
+  select(
+    name,
+    label,
+    S.items
+      .filter((p) => p.stock || all)
+      .map((p) => [p.id, p.sku + " · " + p.name]),
+  );
+const ownerOnly = () => S.role === "Owner";
+const writeBtn = (label, dest, style = "link") =>
+  S.write ? button(label, "new:" + dest, "", style) : "";
+const actionBtn = (label, dest) => writeBtn(label, dest, "");
+function operationsView() {
+  const labels = [
+    "Orders",
+    "Warehouses",
+    "Advances",
+    "Bank matches",
+    "Projects",
+    "CRM",
+    "Registers",
+  ];
+  if (!labels.includes(tab)) tab = labels[0];
+  let actions = "",
+    body = "",
+    info = "",
+    summary = "";
+  if (tab === "Orders") {
+    actions =
+      (ownerOnly() ? actionBtn("Approval policy", "policy") : "") +
+      create("order", "New order");
+    info = S.require_po
+      ? "Purchases require an approved order."
+      : "A second team member reviews each order. Direct bills are enabled.";
+    body = table(
+      ["Order", "Type", "Contact", "Author", "Amount", "Status", "Next step"],
+      S.orders.map((o) => [
+        "order:" + o.id,
+        "#" + o.id,
+        S.p[o.party_id].kind === "customer" ? "Sales" : "Purchase",
+        esc(S.p[o.party_id].name),
+        esc(o.author__username),
+        money(o.details.total),
+        badge(
+          o.voucher_id && S.d[o.voucher_id].reversed ? "Reversed" : o.status,
+          o.status === "Pending"
+            ? "amber"
+            : o.status === "Rejected"
+              ? "red"
+              : "",
+        ),
+        o.status === "Approved"
+          ? writeBtn("Fulfill", "fulfill:" + o.id)
+          : o.status === "Pending" && o.author__username !== S.username
+            ? writeBtn("Review", "review:" + o.id)
+            : o.voucher_id
+              ? button(
+                  S.d[o.voucher_id].number,
+                  "doc:" + o.voucher_id,
+                  "",
+                  "link",
+                )
+              : "View",
+      ]),
+    );
+  } else if (tab === "Warehouses") {
+    actions =
+      (ownerOnly()
+        ? actionBtn("Add location", "warehouse") +
+          actionBtn("Count stock", "count")
+        : "") +
+      actionBtn("Produce", "produce") +
+      create("transfer", "Transfer");
+    info = "Stock and moving average value by location";
+    const rows = [];
+    for (const w of S.warehouses)
+      for (const p of S.items.filter((i) => i.stock)) {
+        const activity = itemStock(p).filter((m) => m.warehouse === w);
+        const units = sum(activity, (m) => m.qty) / 1000;
+        rows.push([
+          "product:" + p.id,
+          esc(w),
+          esc(p.sku),
+          esc(p.name),
+          units + " " + esc(p.unit),
+          money(sum(activity, (m) => m.value)),
+          units <= p.reorder ? badge("Low", "amber") : badge("In stock"),
+        ]);
+      }
+    body = table(
+      ["Warehouse", "SKU", "Item", "On hand", "Value", "Status"],
+      rows,
+    );
+  } else if (tab === "Advances") {
+    actions =
+      (ownerOnly() ? actionBtn("Opening balance", "opening") : "") +
+      create("advance", "New advance");
+    info = "Customer deposits and supplier prepayments";
+    body = table(
+      ["Date", "Voucher", "Contact", "Type", "Amount", "Unused", ""],
+      S.docs
+        .filter((d) => d.kind === "advance" && !d.reversed)
+        .map((d) => [
+          "doc:" + d.id,
+          d.day,
+          d.number,
+          esc(partyName(d)),
+          S.p[d.party].kind === "customer" ? "Received" : "Paid",
+          money(d.total),
+          money(d.balance),
+          d.balance ? writeBtn("Apply", "apply:" + d.id) : badge("Applied"),
+        ]),
+    );
+  } else if (tab === "Bank matches") {
+    actions = create("statement", "Import statement");
+    info =
+      S.statements.filter((l) => !l.entry_id).length +
+      " unmatched statement lines · Bank account 1010";
+    body = table(
+      ["Date", "Bank reference", "Amount", "Book reference", ""],
+      S.statements.map((l) => {
+        const doc = S.entries.find((e) => e.id === l.entry_id)?.doc;
+        return [
+          doc ? "doc:" + doc.id : "",
+          l.day,
+          esc(l.reference),
+          money(l.amount),
+          doc?.number || "—",
+          doc
+            ? writeBtn("Unmatch", "unmatch:" + l.id)
+            : writeBtn("Match", "match:" + l.id),
+        ];
+      }),
+    );
+  } else if (tab === "Projects") {
+    actions = ownerOnly() ? create("project", "Add project") : "";
+    info = "Project and cost centre performance · All time";
+    body = table(
+      ["Name", "Budget", "Income", "Expenses", "Budget left", "Profit"],
+      S.projects.map((p) => {
+        const rows = S.entries.filter((e) => e.doc.data.project === p.id);
+        const income = -sum(
+            rows.filter((e) => e.kind === "Income"),
+            (e) => e.amount,
+          ),
+          expenses = sum(
+            rows.filter((e) => e.kind === "Expense"),
+            (e) => e.amount,
+          );
+        return [
+          "project:" + p.id,
+          esc(p.name),
+          money(p.budget),
+          money(income),
+          money(expenses),
+          money(p.budget - expenses),
+          money(income - expenses),
+        ];
+      }),
+    );
+  } else if (tab === "CRM") {
+    actions = create("lead", "New opportunity");
+    info =
+      "Open pipeline · NPR " +
+      fmt(
+        sum(
+          S.leads.filter((l) => !["Won", "Lost"].includes(l.stage)),
+          (l) => l.value,
+        ),
+      );
+    body = table(
+      ["Opportunity", "Contact", "Value", "Follow-up", "Stage", ""],
+      S.leads.map((l) => [
+        l.customer_id ? "party:" + l.customer_id : "",
+        esc(l.name),
+        esc(l.contact),
+        money(l.value),
+        l.follow_up,
+        badge(
+          l.stage,
+          l.stage === "Lost" ? "red" : l.stage === "Won" ? "" : "blue",
+        ),
+        ["Won", "Lost"].includes(l.stage)
+          ? ""
+          : writeBtn("Update", "stage:" + l.id),
+      ]),
+    );
+  } else {
+    const active = S.shifts.some(
+      (x) => !x.ended && x.cashier__username === S.username,
+    );
+    actions = active
+      ? actionBtn("Close register", "close_shift") + create("pos", "POS sale")
+      : create("open_shift", "Open register");
+    info = "Cash drawer totals include cash POS sales during your open shift.";
+    body = table(
+      [
+        "Shift",
+        "Cashier",
+        "Opened",
+        "Opening",
+        "Expected",
+        "Counted",
+        "Variance",
+      ],
+      S.shifts.map((x) => [
+        "shift:" + x.id,
+        "#" + x.id,
+        esc(x.cashier__username),
+        new Date(x.started).toLocaleString(),
+        money(x.opening),
+        x.ended ? money(x.expected) : "—",
+        x.ended ? money(x.counted) : "—",
+        x.ended ? money(x.counted - x.expected) : badge("Open"),
+      ]),
+    );
+  }
+  return (
+    heading("Operations", info, actions) +
+    `<article class="sheet"><div class="tools"><div class="tabs">${labels.map((l) => button(l, "tab:" + l, "", l === tab ? "selected" : "")).join("")}</div>${button("CSV", "csv", "download", "bare")}</div>${body}</article>`
+  );
+}
+function orderView(id) {
+  const o = S.orders.find((i) => i.id == id);
+  return `<p>${esc(S.p[o.party_id].name)} · Order #${o.id} · ${o.day}</p>${table(
+    ["Item", "Quantity", "Rate"],
+    o.details.lines.map((r) => [
+      "",
+      esc(S.i[r.product].name),
+      esc(r.qty),
+      esc(r.price),
+    ]),
+  )}<p>${esc(o.details.memo)}</p><b>NPR ${fmt(o.details.total)}</b><p>Submitted by ${esc(o.author__username)} · ${o.status} ${esc(o.reviewer__username)}</p>`;
+}
+function operationForm(kind, id) {
+  const d = S.d[id];
+  const key = hidden("id", id);
+  let content = "",
+    wide = false,
+    submit = "Save";
+  switch (kind) {
+    case "begin_mfa":
+      content = input("password", "Confirm password", "", "password");
+      submit = "Start enrollment";
+      break;
+    case "confirm_mfa":
+      content =
+        `<div class="full"><p>Add this key to your authenticator app. Keep it private. Enter a fresh code within five minutes.</p><code>${esc(id)}</code></div>` +
+        input(
+          "token",
+          "Six-digit code",
+          "",
+          "text",
+          'inputmode="numeric" autocomplete="one-time-code"',
+        );
+      submit = "Enable";
+      break;
+    case "policy":
+      content = select(
+        "require_po",
+        "Require approved purchase orders",
+        yn,
+        S.require_po ? "yes" : "no",
+        "",
+      );
+      break;
+    case "warehouse":
+      content = input("name", "Location name");
+      break;
+    case "project":
+      content =
+        input("name", "Project or cost centre") +
+        amountField("budget", "Expense budget");
+      break;
+    case "lead":
+      content =
+        input("name", "Prospect name") +
+        input("contact", "Phone / email") +
+        amountField("value", "Forecast value") +
+        input("follow_up", "Follow-up date", S.today, "date");
+      break;
+    case "stage":
+      content =
+        key +
+        select(
+          "stage",
+          "Stage",
+          ["Qualified", "Proposal", "Won", "Lost"].map((k) => [k, k]),
+        ) +
+        "<p>Winning creates a customer record. Won and lost stages are final.</p>";
+      break;
+    case "order":
+    case "produce":
+      wide = true;
+      content =
+        todayField() +
+        (kind === "order"
+          ? partiesField() + memoField(true)
+          : warehouseField() +
+            itemField("output", "Finished item") +
+            qtyField("outputQty", "Output quantity")) +
+        '<div class="full"><h3>' +
+        (kind === "order" ? "Order lines" : "Materials consumed") +
+        '</h3><div id="lines"></div>' +
+        button("Add item", "add", "plus", "link") +
+        "</div>";
+      submit = kind === "order" ? "Send for approval" : "Record production";
+      break;
+    case "review":
+      content =
+        key +
+        `<div class="full">${orderView(id)}</div>` +
+        select("status", "Decision", [
+          ["Approved", "Approve"],
+          ["Rejected", "Reject"],
+        ]);
+      break;
+    case "fulfill": {
+      const order = S.orders.find((x) => x.id == id);
+      content =
+        key +
+        `<div class="full">${orderView(id)}</div>` +
+        todayField() +
+        input("due", "Due date", shift(S.today, 30), "date") +
+        warehouseField() +
+        projectField() +
+        (S.p[order.party_id].kind === "supplier"
+          ? input("reference", "Supplier bill no.")
+          : "");
+      submit = "Post full order";
+      break;
+    }
+    case "open_shift":
+      content = amountField("opening", "Opening cash");
+      break;
+    case "close_shift":
+      content = amountField("counted", "Counted cash");
+      break;
+    case "disposal":
+      content =
+        hidden("asset", id) +
+        todayField() +
+        cashField() +
+        amountField("amount", "Proceeds (before any tax)") +
+        "<p>Use zero for a write-off. Tax on disposal requires separate review.</p>";
+      break;
+    case "statement":
+      content = `<div class="full"><p>Paste a CSV with a header, AD dates, unique references and signed NPR amounts. Use negative amounts for withdrawals.</p><textarea name="csv" rows="9" required placeholder="date,reference,amount&#10;${S.today},BANK-001,-120.50"></textarea></div>`;
+      submit = "Import";
+      break;
+    case "match":
+    case "unmatch": {
+      const l = S.statements.find((x) => x.id == id);
+      const opts = S.entries
+        .filter(
+          (e) =>
+            e.code === "1010" &&
+            !e.cleared &&
+            e.doc.day <= l.day &&
+            e.amount === l.amount,
+        )
+        .map((e) => [
+          e.id,
+          e.doc.number + " · " + e.doc.day + " · " + partyName(e.doc),
+        ]);
+      content =
+        key + `<p>${esc(l.reference)} · ${l.day} · NPR ${fmt(l.amount)}</p>`;
+      if (kind === "match") {
+        if (!opts.length)
+          return show(
+            "No matching transaction",
+            content +
+              "<p>Post the bank transaction first, or check the date, amount and clearance.</p>",
+          );
+        content += select("entry", "Equal amount in bank ledger", opts);
+      }
+      submit = kind === "match" ? "Confirm match" : "Remove match";
+      break;
+    }
+    case "evidence":
+      content =
+        key +
+        '<label class="full">PDF, JPG or PNG up to 2 MB<input type="file" name="file" required accept=".pdf,.jpg,.jpeg,.png"></label>';
+      break;
+    case "advance":
+      content =
+        partiesField() +
+        todayField() +
+        amountField() +
+        cashField() +
+        memoField(true);
+      break;
+    case "opening":
+      content =
+        partiesField() +
+        todayField() +
+        input("reference", "Old invoice reference") +
+        amountField() +
+        input("due", "Original due date", S.today, "date") +
+        "<p>Offsets account 3300. Include previously recognized tax in the outstanding amount.</p>";
+      break;
+    case "apply": {
+      const opts = S.open
+        .filter((b) => b.party === d.party)
+        .map((b) => [b.id, b.number + " · " + fmt(b.balance)]);
+      if (!opts.length)
+        return show(
+          "Apply advance",
+          "<p>No open invoices for this contact.</p>",
+        );
+      content =
+        hidden("advance", id) +
+        todayField() +
+        select("invoice", "Outstanding document", opts) +
+        amountField() +
+        `<p>Available NPR ${fmt(d.balance)}</p>`;
+      break;
+    }
+    case "count":
+    case "transfer":
+      content =
+        todayField() +
+        warehouseField() +
+        itemField() +
+        qtyField(
+          "qty",
+          kind === "count" ? "Actual quantity" : "Transfer quantity",
+        ) +
+        (kind === "transfer"
+          ? warehouseField("target", "Destination")
+          : input("price", "Unit cost for increases", 0, "number") +
+            select("opening", "Opening inventory", yn, "no", "") +
+            memoField(false));
+      break;
+    case "credit":
+    case "debit":
+      content =
+        hidden("against", id) +
+        todayField() +
+        select(
+          "product",
+          "Original item",
+          d.data.lines.map((l) => [l.product, l.name + " · " + l.qty / 1000]),
+        ) +
+        qtyField() +
+        cashField() +
+        memoField(false) +
+        `<p class="full">Apply the original rates and VAT to ${d.number}. Reduce the outstanding balance first and post any excess as a refund to the selected account.</p>`;
+      submit = "Post return";
+      break;
+  }
+  show(
+    extraTitles[kind],
+    `<form data-type="${kind}"><div class="fields">${content}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
+    wide,
+  );
+  if (["order", "produce"].includes(kind)) addMaterial(kind);
+}
+function addMaterial(kind) {
+  $("#lines").insertAdjacentHTML(
+    "beforeend",
+    `<div class="line journal">${itemField("product", "Item", kind === "order")}${qtyField()}${kind === "order" ? amountField("price", "Rate") : "<span></span>"}${button("", "remove", "trash-2", "bare")}</div>`,
+  );
+  icons();
+}
+function extras(d) {
+  const files = S.files.filter((f) => f.document_id === d.id);
+  const canReturn =
+    ["sale", "purchase", "pos"].includes(d.kind) && d.data.lines && !d.reversed;
+  return `${d.data.refund ? "<p>Refund NPR " + fmt(d.data.refund) + "</p>" : ""}${d.kind === "disposal" ? "<p>Proceeds " + fmt(d.data.proceeds) + " · Gain / loss " + fmt(d.data.gain) + "</p>" : ""}
+ ${
+   d.moves.length
+     ? table(
+         ["Item", "Location", "Quantity", "Cost change"],
+         d.moves.map((m) => [
+           "",
+           esc(S.i[m.product].name),
+           esc(m.warehouse),
+           m.qty / 1000,
+           money(m.value),
+         ]),
+       )
+     : ""
+ }
+ <div class="internal"><div class="actions">${files.map((f) => `<a href="/evidence/${f.id}/" download>${esc(f.name)}</a>`).join(" ")}
+ ${d.kind !== "payroll" || ownerOnly() ? writeBtn("Attach evidence", "evidence:" + d.id) : ""}
+ ${canReturn ? writeBtn(d.kind === "purchase" ? "Debit note" : "Credit note", (d.kind === "purchase" ? "debit:" : "credit:") + d.id) : ""}
+ ${d.kind === "asset" && !d.reversed && !disposed(d.id) ? writeBtn("Dispose asset", "disposal:" + d.id) : ""}</div></div>`;
+}
+function disposed(id) {
+  return S.docs.some(
+    (d) => d.kind === "disposal" && d.data.asset === id && !d.reversed,
+  );
+}
+async function encodeEvidence(data) {
+  const file = data.file;
+  if (!file || file.size > 2000000) throw Error("Choose a file up to 2 MB.");
+  data.filename = file.name;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let raw = "";
+  for (let i = 0; i < bytes.length; i += 16384)
+    raw += String.fromCharCode(...bytes.subarray(i, i + 16384));
+  data.content = btoa(raw);
+  delete data.file;
+}
+
+async function portfolioView() {
+  try {
+    const result = await api({
+      action: "portfolio",
+      start: rangeFrom,
+      end: rangeTo,
+    });
+    const rows = result.rows.map((r) => [
+      r.name,
+      r.income,
+      r.expenses,
+      r.income - r.expenses,
+      r.bank,
+      r.receivable,
+      r.payable,
+    ]);
+    const totals = [1, 2, 3, 4, 5, 6].map((i) => sum(rows, (r) => r[i]));
+    rows.push(["Combined", ...totals]);
+    show(
+      "Company comparison",
+      `<p>${rangeFrom} – ${rangeTo} · NPR · Cash, receivables and payables as of the end date. Totals include intercompany activity.</p>` +
+        table(
+          ["Company", "Income", "Expense", "Profit", "Cash & bank", "AR", "AP"],
+          rows.map(([name, ...vals]) => ["", esc(name), ...vals.map(money)]),
+        ),
+      true,
+    );
+  } catch (e) {
+    toast(e.message);
+  }
+}

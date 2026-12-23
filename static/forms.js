@@ -51,7 +51,23 @@ const cashField = () =>
 const tdsField = () => input("tds", "TDS amount (NPR)", 0, "number");
 const memoField = (optional) =>
   `<div class="full">${input("memo", optional ? "Notes (optional)" : "Description", "", "text", "maxlength=350", optional)}</div>`;
-const controls = ["1100", "1200", "1300", "1310", "2000", "2100", "5000"];
+const controls = [
+  "1400",
+  "2400",
+  "1500",
+  "1510",
+  "5700",
+  "5800",
+  "5901",
+  "4200",
+  "1100",
+  "1200",
+  "1300",
+  "1310",
+  "2000",
+  "2100",
+  "5000",
+];
 const accounts = (kind) =>
   S.accounts
     .filter((a) => !controls.includes(a.code) && (!kind || a.kind === kind))
@@ -66,10 +82,12 @@ function auth(mode = "login") {
   $("#app").innerHTML =
     `<div class="auth"><article>${brand}<h1>${company ? "Create a company" : register ? "Set up your books" : "Sign in"}</h1><form data-type="${company ? "company" : mode}">
  ${company ? "" : input("username", "Username", "", "text", "autocomplete=username") + input("password", "Password", "", "password", register ? "autocomplete=new-password" : "autocomplete=current-password")}
+ ${!company && !register ? input("token", "Authenticator code (if enabled)", "", "text", 'inputmode="numeric" autocomplete="one-time-code"', true) : ""}
  ${company || register ? companyFields() : ""}<div class="error" role="alert"></div><button class="primary">${company ? "Create company" : register ? "Create account" : "Sign in"}</button>
- </form>${company ? button("Sign out", "logout", "", "link") : button(register ? "Already registered? Sign in" : "Create an account", "auth:" + (register ? "login" : "register"), "", "link")}</article></div>`;
+ </form>${company ? button("Sign out", "logout", "", "link") : S.registration === false ? "" : button(register ? "Already registered? Sign in" : "Create an account", "auth:" + (register ? "login" : "register"), "", "link")}</article></div>`;
 }
 function form(kind, id) {
+  if (Object.hasOwn(extraTitles, kind)) return operationForm(kind, id);
   const original = S.d[id];
   const titles = {
     employee: "Add employee",
@@ -89,7 +107,19 @@ function form(kind, id) {
     show(
       "New transaction",
       `<div class="choices two">${Object.entries(kinds)
-        .filter(([k]) => !["reversal", "depreciation"].includes(k))
+        .filter(
+          ([k]) =>
+            ![
+              "reversal",
+              "depreciation",
+              "apply",
+              "disposal",
+              "credit",
+              "debit",
+            ].includes(k) &&
+            (k !== "purchase" || !S.require_po) &&
+            ((k !== "payroll" && k !== "count") || ownerOnly()),
+        )
         .map(([k, n]) => button(n, "new:" + k, glyphs[k]))
         .join("")}</div>`,
     );
@@ -132,6 +162,21 @@ function form(kind, id) {
           shift(S.today, 30),
           "date",
         );
+      body += warehouseField();
+      body += select(
+        "currency",
+        "Currency of rates and discounts",
+        ["NPR", "USD", "INR", "EUR", "GBP", "AUD", "CNY"].map((k) => [k, k]),
+        original?.data.currency || "NPR",
+        "",
+      );
+      body += input(
+        "rate",
+        "NPR per foreign unit (ignored for NPR)",
+        original?.data.rate ? original.data.rate / 1000000 : 1,
+        "text",
+        'inputmode="decimal"',
+      );
       if (supplier) body += input("reference", "Supplier bill no.");
       if (original) body += hidden("source", id);
       body +=
@@ -144,6 +189,14 @@ function form(kind, id) {
       body +=
         cashField() +
         tdsField() +
+        input(
+          "actual",
+          "Net NPR transferred (single FX bill only)",
+          "",
+          "number",
+          "",
+          true,
+        ) +
         '<div class="full" id="lines"></div><div class="full summary"></div>' +
         memoField(true);
   } else if (kind === "journal") {
@@ -274,6 +327,19 @@ function form(kind, id) {
         ["Viewer", "Accountant", "Remove"].map((k) => [k, k]),
       );
   }
+  if (
+    [
+      "sale",
+      "purchase",
+      "quote",
+      "pos",
+      "journal",
+      "expense",
+      "asset",
+      "payroll",
+    ].includes(kind)
+  )
+    body += projectField();
   show(
     titles[kind] || kinds[kind],
     `<form data-type="${kind}"><div class="fields">${body}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
@@ -302,6 +368,8 @@ function allocations(id) {
   calculate();
 }
 function addLine(r) {
+  if (["produce", "order"].includes($("form").dataset.type))
+    return addMaterial($("form").dataset.type);
   const journal = $("form").dataset.type === "journal";
   const fields = journal
     ? select("account", "Account", accounts()) +
@@ -352,20 +420,29 @@ function calculate() {
   else if (["payment", "receipt"].includes(type))
     box.textContent =
       "Net transfer NPR " +
-      fmt(sum(lines, (l) => cents(l.amount)) - cents($("[name=tds]").value));
+      fmt(
+        $("[name=actual]").value
+          ? cents($("[name=actual]").value)
+          : sum(lines, (l) => cents(l.amount)) - cents($("[name=tds]").value),
+      );
   else {
     let net = 0,
       vat = 0;
     for (const l of lines) {
-      const amount =
+      const rate =
+        $("[name=currency]").value === "NPR"
+          ? 1
+          : Number($("[name=rate]").value);
+      const foreign =
         Math.round((Math.round(Number(l.qty) * 1000) * cents(l.price)) / 1000) -
         cents(l.discount);
+      const amount = Math.round((foreign * Math.round(rate * 1e6)) / 1e6);
       net += amount;
       if (S.i[l.product]?.taxable)
         vat += Math.round((amount * S.company.vat) / 10000);
     }
     box.textContent =
-      "Net " +
+      "Net NPR " +
       fmt(net) +
       "   ·   VAT " +
       fmt(vat) +
@@ -375,7 +452,11 @@ function calculate() {
 }
 document.addEventListener("input", (e) => {
   const t = e.target;
-  if (t.name === "product" && t.value)
+  if (
+    t.name === "product" &&
+    t.value &&
+    t.closest(".line")?.querySelector("[name=price]")
+  )
     t.closest(".line").querySelector("[name=price]").value =
       S.i[t.value].price / 100;
   if (
@@ -392,6 +473,7 @@ document.addEventListener("submit", async (e) => {
     error = form.querySelector(".error");
   if (submit.disabled) return;
   const action = form.dataset.type;
+  checkpoints.capture();
   const data = Object.fromEntries(new FormData(form));
   if (["purchase", "sale", "quote", "pos"].includes(action))
     data.expected_vat = S.company.vat;
@@ -404,18 +486,29 @@ document.addEventListener("submit", async (e) => {
   submit.disabled = true;
   error.textContent = "";
   try {
+    if (data.project === "0") delete data.project;
+    if (action === "produce") data.qty = data.outputQty;
+    if (action === "evidence") await encodeEvidence(data);
+    checkpoints.sending(form.dataset.key);
     const result = await api({ ...data, action, key: form.dataset.key });
+    checkpoints.sending(form.dataset.key, true);
+    checkpoints.forget(form.dataset.key);
+    if (action === "begin_mfa") {
+      operationForm("confirm_mfa", result.secret);
+      return;
+    }
     if (action === "login" || action === "register") {
       location.reload();
       return;
     }
-    modal.close();
-    modal.replaceChildren();
+
     if (action === "company") {
-      page = "dashboard";
-      tab = "";
+      location.reload();
+      return;
     }
     await refresh();
+    modal.close();
+    modal.replaceChildren();
     if (result.doc) detail(result.doc);
     else toast("Saved successfully");
   } catch (err) {

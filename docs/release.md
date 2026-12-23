@@ -1,23 +1,33 @@
-# Release checklist
+# Release audit
 
-This is a single-server pilot. Use sample or anonymized data for acceptance testing.
+**Decision — suitable for supervised staging with synthetic data. Commercial go-live is pending.** See [the full checklist](roadmap.md) for what is included and what remains.
 
-## Before issuing real invoices
+## What was exercised
 
-- Have a Nepal CA verify company details, PAN/VAT registration, tax bases, exemptions, withholding, rounding, fiscal calendar, invoice format, numbering, correction procedures, record retention and statutory reports against current requirements. The application calculates configurable VAT and records manually supplied TDS. It has no IRD approval, CBMS submission, e-filing or statutory payroll engine.
-- Compare opening balances and a closed month against existing books, including customer and supplier statements and physical stock. Rehearse corrections, backup restoration, lock dates and permissions. The audit history is application-level and a database administrator could change it.
-- Review privacy and role design. Every member can currently read payroll and transaction details. Add granular permissions, separation of duties, comprehensive audit logging, MFA, sign-in throttling, monitoring, automated off-site backups and recovery testing before commercial use.
-- Confirm software distribution rights, name availability and branding. The browser includes Lucide 0.468.0 and Inter with their notices in static/vendor. Review the exact dependencies in requirements.txt and their transitive licenses for each deployment. Decide customer agreements, privacy terms and support obligations.
+| Check | Observed evidence |
+| --- | --- |
+| Functional tests | 29 backend tests and two Chromium workflows passed on SQLite and PostgreSQL. |
+| Abrupt interruption | The test killed an isolated Chromium process after a confirmed server save. A new browser with empty storage signed back in and resumed the same page and expense. |
+| Lost response | The server committed the expense and the browser received a network failure. Reload confirmed the existing voucher and exactly one database posting. |
+| Concurrent writes | Four independent workers tested unique numbering, competing settlement and retries with a shared key on both database engines. |
+| Reconciliation | The upgraded demo reconciled 214 documents. A separate PostgreSQL backup with a sample voucher was restored and reconciled. |
+| Privacy and access | Tested viewer restrictions, membership boundaries, evidence downloads, MFA replay rejection, throttling, approval separation, draft isolation and discard. |
+| VPS tooling | A non-root Gunicorn service and PostgreSQL started under Docker Compose. Verified the database health route and static files. Caddy accepted the configuration, and the local backup script produced an archive. |
+| Dependency checks | The directly pinned Python runtime packages had no known advisories in the audit response at the time of testing. The scan excludes transitive packages, vendored assets, images and application logic. Repeat before release. |
 
-## Operations
+## Efficiency observations
 
-The production settings require KHATA_PRODUCTION=1, KHATA_DEMO disabled, a securely supplied KHATA_SECRET_KEY and an explicit comma-separated KHATA_HOSTS list for the intended domain. Use a trusted HTTPS endpoint, a supported application server and persistent storage. Run migrations, collectstatic and check --deploy with the target settings. Provision the initial account privately before enabling network access. Automatic registration closes after the first user in production. Confirm HTTPS handling at the server boundary. Only enable KHATA_HSTS_SUBDOMAINS and KHATA_HSTS_PRELOAD when every affected host meets the applicable long-term HTTPS requirements.
+In the development environment with 214 sample documents, an unchanged state refresh dropped from 187,937 bytes to 16,107 bytes. The median of six local Django test-client requests dropped from 109.1 ms to 16.9 ms. A full first request still returned 176,665 bytes. These observations exclude network delay, browser rendering and production load.
 
-The current SQLite transaction mode serializes writers. The browser retrieves the whole company's activity and computes report totals locally. Before scaling, move reports and pagination to the server and benchmark a production database. A PostgreSQL migration requires explicit row locking for stock, numbering and settlements, plus concurrency tests. Changing the database driver alone would lose SQLite's single-writer guarantee.
+In a short idle sample, the Gunicorn processes used about 150 MiB of summed RSS and the PostgreSQL processes about 74 MiB. Shared pages can appear multiple times. Each service used one CPU tick during its three-second interval. These are startup/idle observations on an empty deployment. They are insufficient for sizing a live customer workload.
 
-## Remaining product work
+The Compose configuration specifies 512 MiB per service. This cloud Docker daemon reported the requested limit in container configuration, but its shared cgroup exposed the machine-wide limit. Verify enforcement on the target VPS. Run peak-load tests, especially on first login, posting, reporting, uploads and backups. The browser still loads the complete company history in batches of 250 vouchers and retains it in memory. Audit activity loads 100 rows at a time. Company row locks serialize posting within each company.
 
-- Accounting operations still need formal returns and credit notes, advance payments, opening balance migration, bank statement matching, full period-end closing and multi-currency support.
-- Operations still need order fulfillment, multi-warehouse transfers, branch consolidation, stock counts, serial tracking, purchasing approvals, statutory payroll, asset disposal and document attachments.
-- Commercial editions still need tenant provisioning, subscription billing, deployment packaging, licensing, update management and independent security testing.
-- The longer roadmap includes projects, cost centres, manufacturing, CRM, full register and shift management, industry integrations, forecasting and optional AI assistance.
+## Release risks and boundaries
+
+- **Statutory compliance.** The 13% example VAT rate is configurable. TDS is entered manually. A printed voucher has no implied tax authority approval. No external tax service was contacted.
+- **Financial controls.** The period snapshot captures balanced ledger totals. Formal year-end profit appropriation, statutory closing and consolidation eliminations require further work. An owner can change the purchase-order policy. The application audit trail can be changed by a database administrator.
+- **Privacy.** All company members can see financial entries, including salary expense amounts. Owners have access to individual employee data. Use a dedicated, private instance and train users to avoid personal data in unrestricted memos. Enrollment is optional. Untrusted attachments require malware scanning before use.
+- **Recovery.** Wait for the save confirmation. Encryption protects stored drafts, not compromised devices or authenticated sessions. A private key backup is essential. Unsaved keystrokes, simultaneous edits in multiple tabs, physical disk failure and a disaster recovery event have different recovery guarantees.
+- **Operations.** No live domain, production TLS certificate, off-site repository, alerting service or VPS was configured. The systemd schedule parsed, but this cloud environment lacks a system Docker service for exercising the timer. Test it on the actual host. HSTS subdomain and preload warnings remain intentional until the deployment domain is reviewed.
+- **Scope.** This is an application-level review and local verification. Independent penetration testing, legal review, tax certification, recovery drills at customer scale and enterprise acceptance are outstanding.

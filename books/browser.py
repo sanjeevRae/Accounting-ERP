@@ -17,9 +17,20 @@ class BrowserTests(StaticLiveServerTestCase):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.on(
                 "response",
-                lambda response: errors.append(response.url) if response.status >= 400 else None,
+                lambda response: (
+                    errors.append(
+                        (
+                            response.status,
+                            response.request.post_data_json.get("action")
+                            if response.request.method == "POST"
+                            else response.url,
+                        )
+                    )
+                    if response.status >= 400
+                    else None
+                ),
             )
-            page.set_default_timeout(4000)
+            page.set_default_timeout(10000)
             page.goto(self.live_server_url)
 
             def click(dest):
@@ -55,6 +66,7 @@ class BrowserTests(StaticLiveServerTestCase):
             submit()
             click("purchases")
             click("new:purchase")
+            expect(page.locator("dialog h2")).to_have_text("Purchase bill")
             select("party")
             select("product")
             fill(reference="A23", qty=100, price=10)
@@ -77,8 +89,62 @@ class BrowserTests(StaticLiveServerTestCase):
             click("close")
             click("sales")
             expect(page.locator(".sheet")).to_contain_text("Partial")
+            click("operations")
+            click("tab:Warehouses")
+            click("new:warehouse")
+            fill(name="Outlet")
+            submit()
+            click("new:transfer")
+            select("product")
+            select("target", 2)
+            fill(qty=2)
+            submit()
+            expect(page.locator("dialog")).to_contain_text("Outlet")
+            click("close")
+            click("tab:Advances")
+            click("new:advance")
+            select("party")
+            fill(amount=10)
+            submit()
+            click("close")
+            page.get_by_text("Apply", exact=True).click()
+            select("invoice")
+            fill(amount=10)
+            submit()
+            expect(page.locator("dialog")).to_contain_text("Applied to INV")
+            click("close")
+            click("tab:Orders")
+            click("new:order")
+            select("party")
+            select("product")
+            fill(qty=2)
+            submit()
+            expect(page.locator(".sheet")).to_contain_text("Pending")
+            click("tab:Bank matches")
+            click("new:statement")
+            day = page.evaluate("S.today")
+            fill(csv=f"date,reference,amount\\n{day},DEP1,50".replace("\\n", "\n"))
+            submit()
+            page.get_by_text("Match", exact=True).click()
+            select("entry")
+            submit()
+            expect(page.locator(".sheet")).to_contain_text("Unmatch")
+            page.get_by_text("Unmatch", exact=True).click()
+            submit()
+            click("tab:Projects")
+            click("new:project")
+            fill(name="Delivery", budget=2000)
+            submit()
+            expect(page.locator(".sheet")).to_contain_text("Delivery")
+            click("tab:Registers")
+            click("new:open_shift")
+            fill(opening=0)
+            submit()
+            click("new:close_shift")
+            fill(counted=0)
+            submit()
             click("banking")
-            page.get_by_text("Clear", exact=True).click()
+            page.get_by_text("Clear", exact=True).first.click()
             submit()
             click("reports")
             for tab in (
@@ -133,3 +199,78 @@ class BrowserTests(StaticLiveServerTestCase):
             expect(page.locator("h1")).to_have_text("Sign in")
             self.assertEqual(errors, [])
             browser.close()
+
+    def test_interruption_and_lost_response(self):
+        import os
+        import signal
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+
+        from .engine import create_company
+        from .models import Document
+
+        password = uuid4().hex
+        user = User.objects.create_user("recover", password=password)
+        create_company(user, {"name": "Recovery"})
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=which("chromium"))
+            ctx = browser.new_context()
+            page = ctx.new_page()
+            page.set_default_timeout(10000)
+            page.goto(self.live_server_url)
+            page.fill("[name=username]", user.username)
+            page.fill("[name=password]", password)
+            page.click("form button.primary")
+            page.click('[data-go="expenses"]')
+            page.click('[data-go="new:expense"]')
+            page.select_option("[name=account]", value="5300")
+            page.fill("[name=amount]", "348.75")
+            page.fill("[name=memo]", "Recovered warehouse rent")
+            expect(page.locator(".saving")).to_have_text("Draft saved")
+            self.assertEqual(page.evaluate("S.docs.length"), 0)
+            page.wait_for_function(
+                "Object.keys(localStorage).some(k=>k.startsWith('khata.v1.')&&!k.endsWith('.place'))"
+            )
+            self.assertNotIn(
+                "Recovered warehouse rent", page.evaluate("JSON.stringify(localStorage)")
+            )
+            # Kill only the disposable Chromium we launched. Start again without local storage.
+            proc = browser.new_browser_cdp_session().send("SystemInfo.getProcessInfo")[
+                "processInfo"
+            ]
+            pid = next(row["id"] for row in proc if row["type"] == "browser")
+            os.kill(pid, signal.SIGKILL)
+            browser = playwright.chromium.launch(executable_path=which("chromium"))
+            ctx = browser.new_context()
+            page = ctx.new_page()
+            page.set_default_timeout(10000)
+            page.goto(self.live_server_url)
+            page.fill("[name=username]", user.username)
+            page.fill("[name=password]", password)
+            page.click("form button.primary")
+            expect(page.locator("h1")).to_have_text("Expenses")
+            page.get_by_text("Resume", exact=True).click()
+            expect(page.locator("[name=memo]")).to_have_value("Recovered warehouse rent")
+            expect(page.locator("[name=amount]")).to_have_value("348.75")
+            expect(page.locator("[name=account]")).to_have_value("5300")
+
+            def lose_reply(route):
+                if route.request.post_data_json["action"] == "expense":
+                    response = route.fetch()
+                    self.assertEqual(response.status, 200)
+                    route.abort()
+                else:
+                    route.continue_()
+
+            page.route("**/api/", lose_reply)
+            page.click("form button.primary")
+            expect(page.locator(".error")).not_to_be_empty()
+            page.reload()
+            expect(page.locator(".sheet")).to_contain_text("Recovered warehouse rent")
+            expect(page.locator("#toast")).to_contain_text("Already posted")
+            page.click('[data-go="drafts"]')
+            expect(page.locator("dialog")).to_contain_text("All caught up")
+            browser.close()
+        self.assertEqual(Document.objects.count(), 1)
+        self.assertEqual(Document.objects.get().total, 34875)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Khata PostgreSQL backup
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/khata
+EnvironmentFile=-/etc/khata-backup.env
+ExecStart=/bin/bash /opt/khata/deploy/backup.sh
+UMask=0077

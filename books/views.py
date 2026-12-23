@@ -1,20 +1,53 @@
 import json
 from datetime import timedelta
+from io import BytesIO
 
 import nepali_datetime as bs
 from django.conf import settings
-from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth import login, logout
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
-from django.db import IntegrityError, transaction
-from django.http import JsonResponse
+from django.db import IntegrityError, connection, transaction
+from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import render
 from django.utils.timezone import localdate, localtime
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
+from .checkpoint import available, checkpoint, scope
 from .engine import create_company, execute, field, require
+from .models import Evidence
+from .security import authorized, enrollment, sign_in
+
+
+@never_cache
+def evidence(request, pk):
+    if not authorized(request):
+        raise Http404
+    file = (
+        Evidence.objects.filter(pk=pk, company__membership__user=request.user)
+        .select_related("document")
+        .first()
+    )
+    if not file or (
+        file.document.kind == "payroll"
+        and not request.user.membership_set.filter(company=file.company, role="Owner").exists()
+    ):
+        raise Http404
+    return FileResponse(
+        BytesIO(file.content),
+        as_attachment=True,
+        filename=file.name,
+        content_type="application/octet-stream",
+    )
+
+
+@never_cache
+def health(request):
+    with connection.cursor() as cur:
+        cur.execute("SELECT 1 FROM books_company LIMIT 1")
+    return JsonResponse({"ready": True})
 
 
 @never_cache
@@ -40,21 +73,59 @@ def dates():
     )
 
 
-def state(request):
-    if not request.user.is_authenticated:
-        return {"guest": True}
+def state(request, data):
+    if not authorized(request):
+        return {"guest": True, "registration": not settings.PRODUCTION}
     user = request.user
     memberships = list(user.membership_set.select_related("company").order_by("id"))
     result = dict(
         username=user.username,
+        mfa=bool(request.session.get("verified")),
         demo=settings.DEMO,
         companies=[dict(id=m.company_id, name=m.company.name) for m in memberships],
         **dates(),
     )
     if not memberships:
         return result
-    m = next((m for m in memberships if m.company_id == request.session.get("cid")), memberships[0])
+    recent = max(memberships, key=lambda x: x.visited.timestamp() if x.visited else 0)
+    m = next((m for m in memberships if m.company_id == request.session.get("cid")), recent)
+    result["scope"] = scope(m)
+    delta = data.get("scope") == result["scope"]
+    after = int(data.get("after", 0)) if delta else 0
+    require(0 <= after < 2**53, "Invalid cursor.")
+    if not delta:
+        result.update(available(m))
     c = m.company
+    owner = m.role == "Owner"
+    result.update(
+        warehouses=list(c.warehouse_set.order_by("id").values_list("name", flat=True)),
+        projects=list(c.project_set.values()),
+        leads=list(c.lead_set.order_by("follow_up").values()),
+        orders=list(
+            c.order_set.order_by("-id").values(
+                "id",
+                "day",
+                "party_id",
+                "author__username",
+                "reviewer__username",
+                "status",
+                "details",
+                "voucher_id",
+            )
+        ),
+        statements=list(c.statement_set.order_by("-day").values()),
+        shifts=list(
+            c.shift_set.order_by("-id").values(
+                "id", "cashier__username", "opening", "expected", "counted", "ended", "started"
+            )
+        ),
+        files=list(
+            c.evidence_set.exclude(document__kind="payroll" if not owner else "none").values(
+                "id", "name", "document_id"
+            )
+        ),
+        require_po=c.require_po,
+    )
     result.update(
         company=dict(id=c.id, name=c.name, pan=c.pan, address=c.address, vat=c.vat, lock=c.lock),
         role=m.role,
@@ -63,56 +134,113 @@ def state(request):
         result["members"] = list(c.membership_set.values("user__username", "role"))
     result["budgets"] = list(c.budget_set.values())
     for key, manager in [
-        ("staff", c.employee_set),
+        ("staff", c.employee_set if owner else c.employee_set.none()),
         ("parties", c.party_set),
         ("items", c.product_set),
         ("accounts", c.account_set),
     ]:
         result[key] = list(manager.order_by("name").values())
-    result["events"] = [
-        dict(
-            time=localtime(e.created).strftime("%Y-%m-%d %H:%M"),
-            user=e.user.username,
-            message=e.message,
-        )
-        for e in c.event_set.select_related("user").order_by("-id")
+    result["closings"] = [
+        x["closed"]
+        for x in c.event_set.filter(result__has_key="closed")
+        .order_by("-id")
+        .values_list("result", flat=True)
     ]
-    docs = []
-    for d in (
-        c.document_set.select_related("author")
-        .prefetch_related("entries", "moves", "allocations")
-        .order_by("-day", "-id")
-    ):
-        docs.append(
-            dict(
-                id=d.id,
-                number=d.number,
-                kind=d.kind,
-                day=d.day,
-                due=d.due,
-                party=d.party_id,
-                bs=str(bs.date.from_datetime_date(d.day)),
-                memo=d.memo,
-                total=d.total,
-                tax=d.tax,
-                data=d.data,
-                author=d.author.username,
-                original=d.reversal_of_id,
-                source=d.source_id,
-                entries=[
-                    dict(id=e.id, account=e.account_id, amount=e.amount, cleared=e.cleared)
-                    for e in d.entries.all()
-                ],
-                moves=[
-                    dict(product=v.product_id, qty=v.quantity, value=v.value) for v in d.moves.all()
-                ],
-                allocations=[
-                    dict(invoice=a.invoice_id, amount=a.amount) for a in d.allocations.all()
-                ],
-            )
+    result.update(audit_page(m))
+    result.update(document_page(m, after))
+    if after:
+        from .models import Entry
+
+        result["cleared"] = dict(
+            Entry.objects.filter(
+                document__company=c, document_id__lte=after, cleared__isnull=False
+            ).values_list("id", "cleared")
         )
-    result["docs"] = docs
     return result
+
+
+def audit_page(m, before=None):
+    events = m.company.event_set.order_by("-id")
+    if before:
+        events = events.filter(id__lt=before)
+    items = list(events.values("id", "created", "user__username", "message")[:101])
+    return {
+        "events": [
+            dict(
+                id=e["id"],
+                time=localtime(e["created"]).strftime("%Y-%m-%d %H:%M"),
+                user=e["user__username"],
+                message=e["message"]
+                if m.role == "Owner"
+                or not e["message"].startswith(("Added employee", "Posted SAL-"))
+                else "Payroll activity",
+            )
+            for e in items[:100]
+        ],
+        "moreEvents": len(items) > 100,
+    }
+
+
+def document_page(m, after):
+    from functools import lru_cache
+
+    from .models import Allocation, Entry, Movement
+
+    @lru_cache(maxsize=256)
+    def local_day(day):
+        return str(bs.date.from_datetime_date(day))
+
+    records = list(
+        m.company.document_set.filter(pk__gt=after)
+        .order_by("pk")
+        .values(
+            "id",
+            "number",
+            "kind",
+            "day",
+            "due",
+            "party_id",
+            "memo",
+            "total",
+            "tax",
+            "data",
+            "author__username",
+            "reversal_of_id",
+            "source_id",
+        )[:251]
+    )
+    index = {}
+    for d in records[:250]:
+        d.update(
+            bs=local_day(d["day"]),
+            party=d.pop("party_id"),
+            author=d.pop("author__username"),
+            original=d.pop("reversal_of_id"),
+            source=d.pop("source_id"),
+            entries=[],
+            moves=[],
+            allocations=[],
+        )
+        if m.role != "Owner" and (
+            d["kind"] == "payroll" or d["data"].get("original", "").startswith("SAL-")
+        ):
+            d.update(memo="Payroll", data={"issuer": d["data"]["issuer"]})
+        index[d["id"]] = d
+    for pk, doc, account, value, clear in (
+        Entry.objects.filter(document_id__in=index)
+        .order_by("id")
+        .values_list("id", "document_id", "account_id", "amount", "cleared")
+    ):
+        index[doc]["entries"].append(dict(id=pk, account=account, amount=value, cleared=clear))
+    for doc, p, q, v, w in Movement.objects.filter(document_id__in=index).values_list(
+        "document_id", "product_id", "quantity", "value", "warehouse"
+    ):
+        index[doc]["moves"].append(dict(product=p, qty=q, value=v, warehouse=w))
+    for doc, bill, value in Allocation.objects.filter(payment_id__in=index).values_list(
+        "payment_id", "invoice_id", "amount"
+    ):
+        index[doc]["allocations"].append(dict(invoice=bill, amount=value))
+    return dict(docs=list(index.values()), more=len(records) > 250)
 
 
 @require_POST
@@ -123,7 +251,7 @@ def api(request):
         require(isinstance(data, dict), "Invalid request.")
         action = data.get("action")
         if action == "state":
-            return JsonResponse(state(request))
+            return JsonResponse(state(request, data))
         if action == "logout":
             logout(request)
         elif action in ("login", "register"):
@@ -135,25 +263,45 @@ def api(request):
             )
             if action == "register":
                 require(
-                    not settings.PRODUCTION or not User.objects.exists(),
+                    not settings.PRODUCTION,
                     "Contact the administrator to create an account.",
                 )
                 user = User(username=name)
                 user.full_clean(exclude=["password"])
                 validate_password(password, user)
                 with transaction.atomic():
-                    require(
-                        not settings.PRODUCTION or not User.objects.exists(), "Registration closed."
-                    )
+                    require(not settings.PRODUCTION, "Registration closed.")
                     user.set_password(password)
                     user.save()
                     create_company(user, data)
             else:
-                user = authenticate(request, username=name, password=password)
-                require(user is not None, "Invalid username or password.")
+                user = sign_in(request, name, password, data.get("token"))
+            verified = request.session.pop("verified", None)
             login(request, user)
+            request.session["verified"] = verified
+
         else:
-            require(request.user.is_authenticated, "Session expired. Reload to sign in.")
+            require(authorized(request), "Session expired. Reload to sign in.")
+            if action == "portfolio":
+                from .reports import portfolio
+
+                return JsonResponse(portfolio(request.user, data))
+            if action in ("history", "audit"):
+                membership = request.user.membership_set.select_related("company").get(
+                    company_id=data["cid"]
+                )
+                require(
+                    data.get("scope") == scope(membership), "Access changed. Reload the workspace."
+                )
+                return JsonResponse(
+                    audit_page(membership, data["before"])
+                    if action == "audit"
+                    else document_page(membership, data["after"])
+                )
+            if action in ("checkpoint", "check_draft", "discard", "location"):
+                return JsonResponse(checkpoint(request.user, data))
+            if action in ("begin_mfa", "confirm_mfa"):
+                return JsonResponse(enrollment(request, data))
             if action == "company":
                 c = create_company(request.user, data)
                 request.session["cid"] = c.id

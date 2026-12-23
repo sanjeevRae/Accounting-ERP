@@ -76,10 +76,23 @@ def exercise():
 if __name__ == "__main__":
     os.environ["DJANGO_SETTINGS_MODULE"] = "khata.settings"
     with TemporaryDirectory() as tmp:
-        settings.DATABASES["default"]["NAME"] = Path(tmp) / "race.sqlite3"
+        if os.getenv("KHATA_POSTGRES") == "1":
+            import psycopg
+            from psycopg import sql
+
+            database = "race_" + uuid4().hex
+            admin = psycopg.connect(autocommit=True)
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+            settings.DATABASES["default"]["NAME"] = database
+        else:
+            settings.DATABASES["default"]["NAME"] = Path(tmp) / "race.sqlite3"
         django.setup()
         call_command("migrate", verbosity=0)
         try:
             exercise()
         finally:
             connections.close_all()
+
+            if os.getenv("KHATA_POSTGRES") == "1":
+                admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(database)))
+                admin.close()

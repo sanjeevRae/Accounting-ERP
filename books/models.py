@@ -9,9 +9,12 @@ class Company(models.Model):
     address = models.CharField(max_length=180, blank=True)
     lock = models.DateField(null=True)
     vat = models.PositiveIntegerField(default=1300)  # basis points
+    require_po = models.BooleanField(default=False)
 
 
 class Membership(models.Model):
+    workspace = models.JSONField(default=dict)
+    visited = models.DateTimeField(null=True)
     user = models.ForeignKey(User, on_delete=models.PROTECT)
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
     role = models.CharField(max_length=20)
@@ -94,6 +97,7 @@ class Entry(models.Model):
 
 
 class Movement(models.Model):
+    warehouse = models.CharField(max_length=60, default="Main")
     document = models.ForeignKey(Document, related_name="moves", on_delete=models.PROTECT)
     product = models.ForeignKey(Product, on_delete=models.PROTECT)
     quantity = models.BigIntegerField()  # thousandths of a unit
@@ -138,3 +142,91 @@ class Employee(Owned):
 
     class Meta:
         unique_together = ("company", "code")
+
+
+class AuthFactor(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE)
+    encrypted = models.BinaryField()
+    counter = models.BigIntegerField()
+
+
+class AccessAttempt(models.Model):
+    username = models.CharField(max_length=100, db_index=True)
+    ip = models.GenericIPAddressField(null=True)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+    success = models.BooleanField()
+
+
+class Warehouse(Owned):
+    name = models.CharField(max_length=60)
+
+    class Meta:
+        unique_together = ("company", "name")
+
+
+class Project(Owned):
+    name = models.CharField(max_length=100)
+    budget = models.PositiveBigIntegerField()
+
+    class Meta:
+        unique_together = ("company", "name")
+
+
+class Lead(Owned):
+    name = models.CharField(max_length=120)
+    contact = models.CharField(max_length=120)
+    value = models.PositiveBigIntegerField()
+    follow_up = models.DateField()
+    stage = models.CharField(max_length=20, default="New")
+    customer = models.ForeignKey(Party, null=True, on_delete=models.PROTECT)
+
+
+class Order(Owned):
+    party = models.ForeignKey(Party, on_delete=models.PROTECT)
+    author = models.ForeignKey(User, on_delete=models.PROTECT, related_name="+")
+    reviewer = models.ForeignKey(User, on_delete=models.PROTECT, null=True, related_name="+")
+    day = models.DateField()
+    details = models.JSONField()
+    status = models.CharField(max_length=20, default="Pending")
+    voucher = models.OneToOneField(Document, null=True, on_delete=models.PROTECT)
+
+
+class Statement(Owned):
+    reference = models.CharField(max_length=100)
+    day = models.DateField()
+    amount = models.BigIntegerField()
+    entry = models.OneToOneField(Entry, null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        unique_together = ("company", "reference")
+
+
+class Shift(Owned):
+    cashier = models.ForeignKey(User, on_delete=models.PROTECT)
+    started = models.DateTimeField(auto_now_add=True)
+    ended = models.DateTimeField(null=True)
+    opening = models.PositiveBigIntegerField()
+    counted = models.PositiveBigIntegerField(null=True)
+    expected = models.BigIntegerField(null=True)
+
+
+class Evidence(Owned):
+    document = models.ForeignKey(Document, on_delete=models.PROTECT)
+    name = models.CharField(max_length=120)
+    content = models.BinaryField()
+    digest = models.CharField(max_length=64)
+
+    class Meta:
+        unique_together = ("document", "digest")
+
+
+class Draft(models.Model):
+    membership = models.ForeignKey(Membership, on_delete=models.CASCADE)
+    key = models.UUIDField()
+    kind = models.CharField(max_length=24)
+    revision = models.PositiveBigIntegerField()
+    encrypted = models.BinaryField()
+    changed = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("membership", "key")

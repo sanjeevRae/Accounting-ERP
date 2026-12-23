@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:17
+    command: ["postgres","-c","shared_buffers=64MB","-c","work_mem=2MB","-c","max_connections=35","-c","maintenance_work_mem=32MB"]
+    mem_limit: 512m
+    pids_limit: 100
+    environment:
+      POSTGRES_PASSWORD: ${DB_ADMIN_PASSWORD:?Set DB_ADMIN_PASSWORD}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes:
+      - ledger:/var/lib/postgresql/data
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/01-khata.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres","-h","127.0.0.1"]
+      interval: 5s
+      timeout: 4s
+      retries: 16
+    restart: unless-stopped
+  web:
+    image: khata-erp:pilot
+    build: .
+    environment:
+      KHATA_SECRET_KEY: ${KHATA_SECRET_KEY:?Set KHATA_SECRET_KEY}
+      KHATA_HOSTS: ${KHATA_HOSTS:?Set KHATA_HOSTS}
+      KHATA_PRODUCTION: "1"
+      KHATA_POSTGRES: "1"
+      KHATA_TRUST_PROXY: "1"
+      KHATA_HSTS_SUBDOMAINS: ${KHATA_HSTS_SUBDOMAINS:-0}
+      KHATA_HSTS_PRELOAD: ${KHATA_HSTS_PRELOAD:-0}
+      PGHOST: db
+      PGUSER: khata
+      PGPASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      PGDATABASE: khata
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    ports:
+      - "127.0.0.1:3001:3000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client,os; c=http.client.HTTPConnection('localhost',3000,timeout=3); c.request('GET','/health/',headers={'Host':os.environ['KHATA_HOSTS'].split(',')[0],'X-Forwarded-Proto':'https'}); assert c.getresponse().status==200"]
+      start_interval: 4s
+      start_period: 20s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+volumes:
+  ledger:

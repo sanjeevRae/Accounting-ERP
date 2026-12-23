@@ -1,6 +1,6 @@
 # Khata ERP
 
-Khata is a working development edition of Accounting-ERP for small businesses in Nepal. It uses Django 5.2, SQLite, and a responsive browser interface. The accounting code is original. See [the release checklist](docs/release.md) before using real financial data.
+Khata is a Nepal-focused accounting and operations pilot. It uses Django 5.2, SQLite for local development and PostgreSQL for the VPS deployment. Start with the [delivery checklist](docs/roadmap.md), [VPS runbook](docs/vps.md) and [release audit](docs/release.md). Use sample data until the go-live checks are complete.
 
 ## Run locally
 
@@ -34,15 +34,32 @@ Demo mode uses `demo.sqlite3`, automatically signs visitors into one shared samp
 4. On a credit invoice, select **Record receipt**. Enter full or partial amounts across open invoices. Allocations are gross amounts. Any TDS entered reduces the cash transfer. Clear bank lines manually using the statement date in **Banking**.
 5. Use **Reports** to check balances, earnings, cash movements, aging and VAT/TDS movements. The dashboard compares whole calendar-month windows including the current partial month. Receivables is the ending balance. Reports default to the current Nepali fiscal year. Dates are entered in AD and vouchers also show BS.
 6. In **Payroll & assets**, register employees, pay salaries, record assets, post monthly depreciation and set expense budgets. For duplicate month protection, use the employee's **Pay salary** action. Standalone salary vouchers are general disbursements.
-7. In **Settings**, grant access by existing username, set the default VAT percentage, or close a reconciled period. A lock is permanent in this edition. Owners administer the company. Accountants post, reverse, and clear entries. Viewers can see financial and payroll data and export reports. Company switching is in the sidebar.
+7. In **Settings**, grant access by existing username, set the default VAT percentage, or close a reconciled period. A lock is permanent in this edition. Owners administer the company. Accountants post, reverse, and clear entries. Viewers see accounting amounts including salary expenses and can export reports. Employee records, identifying payroll notes and payslip attachments are restricted to owners. Company switching is in the sidebar.
 
 ## Bookkeeping conventions
 
-- One currency, NPR. Enter prices before VAT and discounts as absolute amounts per line. Money is stored as integer paisa. Quantity precision is 0.001. Line values and VAT round half up. The 13% starting rate is editable. Confirm applicability with a qualified accountant.
+- NPR is the base currency. Sales and purchase invoices accept NPR, USD, INR, EUR, GBP, AUD and CNY. Enter NPR per one unit of foreign currency. For a single foreign bill, enter the actual NPR transfer to recognize a settlement difference under other income or expenses. Allocations, tax and financial reports use NPR. Enter prices before VAT and discounts as absolute amounts per line. Money is stored as integer paisa. Quantity precision is 0.001. Line values and VAT round half up. The 13% starting rate is editable. Confirm applicability with a qualified accountant.
 - The posting service writes all entries, movements, allocations and audit events in one transaction. Replaying the same request key and payload returns the original result. Entries use positive debit and negative credit. Custom journals cannot write to receivables, payables, inventory, VAT, TDS receivable or cost of goods sold.
 - Posted vouchers are corrected using **Reverse**, with a reason and an open posting date. Reverse linked settlements and subsequent stock transactions first. Stock events use chronological order and prohibit negative inventory.
 - Depreciation is straight-line from the month following acquisition. Each click posts one eligible installment. Residual value stays on the books. Fiscal budgets are set for the current BS year. Cash flow is a cash and bank movement summary.
-- Opening capital can be entered as a journal debiting bank or cash and crediting owner's capital. Opening stock and outstanding invoices require separate migration planning.
+- Opening capital can be entered as a journal debiting bank or cash and crediting owner's capital. Enter opening quantities under **Operations → Warehouses → Count stock** and outstanding bills under **Operations → Advances → Opening balance**. Reconcile the offset in account 3300 against the opening journal before closing. Verify migrated totals with an accountant.
+
+## Recover interrupted work
+
+While editing a supported form, wait for **Draft saved** to confirm that the server has a copy. A draft never posts automatically. Sign back in with the same user, reopen the company and use **Drafts → Resume**. Check the items, amounts and dates before submitting. Use **Discard** to delete an unfinished draft. Closing a dialog keeps a saved draft.
+
+The app saves the selected page, report filters and supported financial forms. It stores up to 25 encrypted drafts per company membership and an encrypted browser copy when local storage and Web Crypto are available. If a request was interrupted after it reached the server, the app checks its request ID and reports the existing posting. Reuse the draft or check the register before creating another transaction. The demo account is shared. Never put real data into it.
+
+A shutdown before the save confirmation can lose the most recent keystrokes. Passwords, authenticator setup, file uploads, bank match decisions, approvals and irreversible settings changes must be entered again. Avoid editing the same draft on two devices simultaneously. Draft recovery does not replace backups.
+
+## Operations
+
+- Open a posted invoice or bill for a credit or debit note. Choose one original line per note. The program applies the original tax and reduces the open balance first. Confirm the cash or bank refund for excess credit. Use **Attach evidence** for PDF or image files up to 2 MB.
+- **Orders** supports sales and purchase orders. A different owner or accountant reviews submitted quantities and prices. Fulfillment creates a complete invoice or bill. Enable the purchase approval policy to require approved orders for purchase bills.
+- **Warehouses** tracks moving average cost by location. Transfer stock, enter opening counts and production runs, or record adjustments. Production transfers component value into finished stock.
+- **Advances** applies customer deposits and supplier prepayments to matching open documents. **Bank matches** accepts CSV text with date,reference,amount headers and exact signed NPR amounts.
+- **Projects** shows tagged income, expenses and budget remaining. **CRM** tracks opportunities and converts won leads into customers. **Registers** tracks cashier shifts and cash variances. Review historical cash refunds separately from the drawer count.
+- **Reports → Companies** compares all companies you may access, before intercompany eliminations. **Period closes** displays trial balances saved at lock time. The lock checks unmatched statement rows, open shifts, trial balance and opening offset. Review bank entries and tax reconciliations separately.
 
 ## Import, reconciliation and backup
 

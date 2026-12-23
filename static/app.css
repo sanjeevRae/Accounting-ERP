@@ -1155,3 +1155,81 @@ select:focus {
     padding: 6px;
   }
 }
+
+textarea {
+  width: 100%;
+  resize: vertical;
+  font: 13px monospace;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fbfcfd;
+  color: var(--ink);
+  padding: 10px;
+}
+.internal a {
+  color: var(--green);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+code {
+  overflow-wrap: anywhere;
+}
+@media (max-height: 850px) {
+  aside button {
+    height: 35px;
+  }
+  nav small {
+    padding-top: 14px;
+  }
+  .bottom {
+    padding-top: 10px;
+  }
+}
+
+.draftrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+.draftrow div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.draftrow small {
+  display: block;
+  font-size: 12px;
+}
+.saving {
+  margin-right: auto;
+  color: var(--green);
+  font-size: 12px;
+}
+.draftbtn {
+  gap: 5px;
+}
+.draftbtn span {
+  font-size: 12px;
+}
+@media (max-width: 610px) {
+  .top {
+    gap: 4px;
+  }
+  .draftbtn svg {
+    display: none;
+  }
+  .draftbtn {
+    padding: 4px;
+  }
+  .draftrow {
+    flex-wrap: wrap;
+  }
+  .draftrow div {
+    min-width: 100%;
+  }
+  .year svg {
+    display: none;
+  }
+}

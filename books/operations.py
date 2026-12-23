@@ -1,0 +1,232 @@
+"""Operational records share the authenticated company lock and event log."""
+
+import base64
+import csv
+import hashlib
+from io import StringIO
+
+from django.utils.timezone import localdate, now
+
+from .engine import amount, fetch, field, lines, post, read_day, require, rounded
+from .models import (
+    Document,
+    Entry,
+    Evidence,
+    Lead,
+    Order,
+    Party,
+    Product,
+    Project,
+    Shift,
+    Statement,
+    Warehouse,
+)
+
+operations = {
+    "warehouse",
+    "project",
+    "lead",
+    "stage",
+    "order",
+    "review",
+    "fulfill",
+    "policy",
+    "statement",
+    "match",
+    "unmatch",
+    "open_shift",
+    "close_shift",
+    "evidence",
+}
+
+
+def operate(c, user, role, action, data):
+    result = {}
+    if action == "warehouse":
+        name = field(data, "name", 60)
+        require(not c.warehouse_set.filter(name__iexact=name).exists(), "Duplicate warehouse.")
+        Warehouse.objects.create(company=c, name=name)
+        msg = "Opened warehouse " + name
+    elif action == "project":
+        project = Project.objects.create(
+            company=c, name=field(data, "name", 100), budget=amount(data.get("budget"))
+        )
+        msg = "Created project " + project.name
+    elif action == "lead":
+        lead = Lead.objects.create(
+            company=c,
+            name=field(data, "name", 120),
+            contact=field(data, "contact", 120),
+            value=amount(data.get("value")),
+            follow_up=read_day(data.get("follow_up")),
+        )
+        msg = "Added lead " + lead.name
+    elif action == "stage":
+        lead = fetch(Lead, c, data.get("id"))
+        stage = data.get("stage")
+        require(
+            stage in ("Qualified", "Proposal", "Won", "Lost") and lead.stage not in ("Won", "Lost"),
+            "Invalid pipeline change.",
+        )
+        if stage == "Won":
+            lead.customer = Party.objects.create(
+                company=c, name=lead.name, contact=lead.contact, kind="customer"
+            )
+        lead.stage = stage
+        lead.save()
+        msg = f"{lead.name} → {stage}"
+    elif action == "policy":
+        c.require_po = data.get("require_po") == "yes"
+        c.save(update_fields=["require_po"])
+        msg = f"Require approved purchase orders → {c.require_po}"
+    elif action == "order":
+        party = fetch(Party, c, data.get("party"))
+        day = read_day(data.get("day"))
+        require(day <= localdate(), "Order date must be through today.")
+        rows = []
+        seen = set()
+        total = 0
+        for row in lines(data):
+            p = fetch(Product, c, row.get("product"))
+            price = amount(row.get("price"))
+            qty = amount(row.get("qty"), 1000)
+            require(
+                p.pk not in seen and qty > 0 and price > 0,
+                "Use positive quantities, prices and distinct items.",
+            )
+            seen.add(p.pk)
+            net = rounded(price * qty, 1000)
+            require(net > 0, "Order amount is too small.")
+            total += net + (rounded(net * c.vat, 10000) if p.taxable else 0)
+            rows.append(dict(product=p.pk, qty=str(row["qty"]), price=str(row["price"])))
+        details = dict(
+            lines=rows, expected_vat=c.vat, total=total, memo=field(data, "memo", 350, False)
+        )
+        o = Order.objects.create(company=c, party=party, author=user, day=day, details=details)
+        msg = f"Submitted order #{o.pk} for review"
+        result["id"] = o.pk
+    elif action == "review":
+        o = fetch(Order, c, data.get("id"))
+        status = data.get("status")
+        require(
+            o.status == "Pending" and status in ("Approved", "Rejected"),
+            "Order has already been reviewed or the decision is invalid.",
+        )
+        require(o.author_id != user.pk, "A different owner or accountant must review this order.")
+        o.status = status
+        o.reviewer = user
+        o.save()
+        msg = f"{status} order #{o.pk}"
+    elif action == "fulfill":
+        o = fetch(Order, c, data.get("id"))
+        require(
+            o.status == "Approved" and not o.voucher_id, "Select an approved, unfulfilled order."
+        )
+        day = read_day(data.get("day"))
+        require(day >= o.day, "Fulfillment precedes order.")
+        kind = "purchase" if o.party.kind == "supplier" else "sale"
+        payload = {k: data.get(k, "") for k in ("day", "due", "reference", "warehouse", "project")}
+        payload.update(o.details, party=o.party_id)
+        doc = post(c, user, kind, payload, order=o)
+        require(doc.total == o.details["total"], "Invoice no longer matches approved amount.")
+        o.voucher = doc
+        o.status = "Fulfilled"
+        o.save()
+        result["doc"] = doc.pk
+        msg = f"Fulfilled order #{o.pk} → {doc.number}"
+    elif action == "statement":
+        reader = csv.DictReader(StringIO(field(data, "csv", 500000).lstrip("\ufeff")))
+        require(
+            reader.fieldnames == ["date", "reference", "amount"],
+            "Use date,reference,amount as the first row.",
+        )
+        batch = []
+        for row in reader:
+            require(
+                None not in row and len(batch) < 2000,
+                "Check statement columns and limit to 2,000 lines.",
+            )
+            day = read_day(row["date"])
+            raw = field(row, "amount", 30)
+            value = -amount(raw[1:]) if raw.startswith("-") else amount(raw)
+            require(
+                value and day <= localdate() and (not c.lock or day > c.lock),
+                "Invalid statement amount or date.",
+            )
+            batch.append(
+                Statement(company=c, day=day, reference=field(row, "reference", 100), amount=value)
+            )
+        require(batch, "No statement lines.")
+        Statement.objects.bulk_create(batch)
+        msg = f"Imported {len(batch)} bank lines"
+    elif action in ("match", "unmatch"):
+        line = fetch(Statement, c, data.get("id"))
+        if action == "match":
+            require(not line.entry_id, "Statement already matched.")
+            entry = Entry.objects.get(
+                document__company=c, account__code="1010", id=data.get("entry"), cleared=None
+            )
+            require(
+                line.amount == entry.amount and entry.document.day <= line.day,
+                "Choose an equal bank amount dated by the statement date.",
+            )
+            line.entry = entry
+            entry.cleared = line.day
+        else:
+            require(line.entry_id, "No match to undo.")
+            entry = line.entry
+            entry.cleared = None
+            line.entry = None
+        require(not c.lock or entry.document.day > c.lock, "Locked bank period.")
+        entry.save(update_fields=["cleared"])
+        line.save()
+        msg = f"{action.title()} {line.reference} · {entry.document.number}"
+    elif action == "open_shift":
+        require(
+            not c.shift_set.filter(cashier=user, ended=None).exists(),
+            "Your register is already open.",
+        )
+        shift = Shift.objects.create(company=c, cashier=user, opening=amount(data.get("opening")))
+        msg = f"Opened shift #{shift.pk}"
+    elif action == "close_shift":
+        shift = c.shift_set.get(cashier=user, ended=None)
+        shift.counted = amount(field(data, "counted", 30))
+        shift.expected = shift.opening + sum(
+            Entry.objects.filter(
+                document__company=c,
+                document__data__shift=shift.pk,
+                document__reversal__isnull=True,
+                account__code="1000",
+            ).values_list("amount", flat=True)
+        )
+        require(shift.expected >= 0, "Check cash refunds before closing.")
+        shift.ended = now()
+        shift.save()
+        msg = f"Closed shift #{shift.pk}, variance NPR {(shift.counted - shift.expected) / 100:.2f}"
+    elif action == "evidence":
+        doc = fetch(Document, c, data.get("id"))
+        require(doc.kind != "payroll" or role == "Owner", "Payroll is restricted.")
+        name = field(data, "filename", 120)
+        content = base64.b64decode(field(data, "content", 3000000), validate=True)
+        types = {
+            ".pdf": b"%PDF-",
+            ".png": b"\x89PNG\r\n\x1a\n",
+            ".jpg": b"\xff\xd8\xff",
+            ".jpeg": b"\xff\xd8\xff",
+        }
+        require(
+            len(content) <= 2000000
+            and any(
+                name.lower().endswith(ext) and content.startswith(sig) for ext, sig in types.items()
+            ),
+            "Attach a PDF, JPG or PNG up to 2 MB.",
+        )
+        Evidence.objects.create(
+            company=c,
+            document=doc,
+            name=name,
+            content=content,
+            digest=hashlib.sha256(content).hexdigest(),
+        )
+        msg = f"Attached evidence to {doc.number}"
+    return msg, result

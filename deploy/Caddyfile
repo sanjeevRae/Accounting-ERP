@@ -1,0 +1,15 @@
+{$KHATA_DOMAIN} {
+    encode zstd gzip
+    request_body {
+        max_size 5MB
+    }
+    header {
+        -Server
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'"
+    }
+    reverse_proxy 127.0.0.1:3001 {
+        header_up X-Forwarded-Proto https
+        header_up X-Real-IP {remote_host}
+    }
+}

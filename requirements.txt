@@ -4,3 +4,6 @@ gunicorn==27.0.1
 nepali-datetime==1.0.8.5
 sqlparse==0.6.1
 whitenoise==6.12.0
+cryptography==51.0.1
+pyotp==2.12.5
+psycopg[binary]==3.3.10

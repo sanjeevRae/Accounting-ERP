@@ -37,6 +37,7 @@ const badge = (label, style = "") =>
   `<span class="badge ${style}">${esc(label)}</span>`;
 const brand = `<div class="brand"><svg width="32" height="32" viewBox="0 0 36 36" fill="currentColor"><path d="M2 8 17 1l16 7-16 7z"/><path d="M2 13l15 7 16-7v7l-16 7L2 20z" opacity=".76"/><path d="M2 24l15 7 16-7v5l-16 7L2 29z"/></svg>Khata <small>ERP</small></div>`;
 const pages = {
+  operations: ["Operations", "layers"],
   dashboard: ["Dashboard", "layout-dashboard"],
   sales: ["Sales", "file-text"],
   purchases: ["Purchases", "shopping-cart"],
@@ -88,9 +89,19 @@ let S = {},
   partyFilter = "",
   timer;
 const modal = $("#modal");
-async function api(data) {
+// Keep navigation checkpoints, autosaves and posting in arrival order in this tab.
+let queue = Promise.resolve();
+function api(data) {
+  const request = { cid: S.company?.id, ...data };
+  const next = queue.then(() => sendRequest(request));
+  queue = next.catch(() => {});
+  return next;
+}
+async function sendRequest(data) {
   const response = await fetch("/api/", {
     method: "POST",
+    keepalive:
+      data.action === "checkpoint" && JSON.stringify(data).length < 45000,
     headers: {
       "Content-Type": "application/json",
       "X-CSRFToken": $("[name=csrfmiddlewaretoken]").value,
@@ -117,7 +128,37 @@ function show(title, body, wide = false) {
 }
 const byId = (rows) => Object.fromEntries(rows.map((r) => [r.id, r]));
 async function refresh() {
-  S = await api({ action: "state" });
+  const prev = S;
+  const current = await api({
+    action: "state",
+    scope: prev.scope,
+    after: prev.cursor,
+  });
+  if (current.company) {
+    const incoming = current.docs;
+    let more = current.more;
+    while (more) {
+      const chunk = await api({
+        action: "history",
+        scope: current.scope,
+        cid: current.company.id,
+        after: incoming.at(-1).id,
+      });
+      incoming.push(...chunk.docs);
+      more = chunk.more;
+    }
+    current.cursor = incoming.at(-1)?.id || prev.cursor || 0;
+    if (prev.scope === current.scope) {
+      for (const d of prev.docs)
+        for (const e of d.entries) e.cleared = current.cleared?.[e.id] || null;
+      current.docs = incoming.concat(prev.docs);
+    } else if (prev.scope) {
+      location.reload();
+      return;
+    }
+    current.docs.sort((a, b) => b.day.localeCompare(a.day) || b.id - a.id);
+  }
+  S = current;
   if (S.company) {
     S.a = byId(S.accounts);
     S.p = byId(S.parties);
@@ -139,6 +180,12 @@ async function refresh() {
     for (const d of S.docs)
       if (!d.reversed)
         for (const a of d.allocations) S.d[a.invoice].balance -= a.amount;
+    S.stockIndex = new Map();
+    for (const doc of S.docs)
+      for (const item of doc.moves) {
+        if (!S.stockIndex.has(item.product)) S.stockIndex.set(item.product, []);
+        S.stockIndex.get(item.product).push(item);
+      }
     S.open = S.docs.filter(
       (d) => !d.reversed && ["sale", "purchase"].includes(d.kind) && d.balance,
     );
@@ -161,13 +208,14 @@ function render() {
   $("#app").innerHTML = `<aside>${brand}
  ${button(`<span class="companyLogo">${icon("building-2")}</span><span>${esc(S.company.name)}</span>${icon("chevrons-up-down")}`, "companies", "", "company")}
  <nav><small>Workspace</small>${["dashboard", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
- <small>Management</small>${["contacts", "inventory", "accounting", "resources", "reports"].map(nav).join("")}</nav>
+ <small>Management</small>${["contacts", "inventory", "accounting", "operations", "resources", "reports"].map(nav).join("")}</nav>
  <div class="bottom">${nav("audit")}${nav("settings")}</div>
  </aside><div class="veil" data-go="menu"></div>
  <main><div class="top">
  ${button("", "menu", "menu", "bare hamburger")}
  ${button(`<span>Search anything…</span><kbd>⌘ K</kbd>`, "search", "search", "search")}
  <div class="grow"></div>
+ ${button('<span id="drafts">Drafts</span>', "drafts", "files", "bare draftbtn")}
  ${button("FY " + S.fyLabel, "year", "calendar-days", "bare year")}
  ${button("", "alerts", "bell", "bare alerts" + (S.open.some((d) => d.due < S.today) ? " dot" : ""))}
  <div class="divider"></div>
@@ -186,6 +234,8 @@ function render() {
  )}
  </div><section id="content">${page === "dashboard" ? dashboard() : workspace()}</section></main>`;
   document.title = pages[page][0] + " · Khata ERP";
+  checkpoints.count();
+  checkpoints.savePlace();
   icons();
 }
 function heading(title, subtitle, controls = "") {
@@ -389,7 +439,7 @@ function openBalance(p) {
   );
 }
 function itemStock(p) {
-  return S.docs.flatMap((d) => d.moves).filter((m) => m.product === p.id);
+  return S.stockIndex.get(p.id) || [];
 }
 function quantity(p) {
   return sum(itemStock(p), (m) => m.qty) / 1000;
@@ -586,6 +636,7 @@ function report() {
   }
 }
 function workspace() {
+  if (page === "operations") return operationsView();
   let actions = "",
     body = "",
     tabs = [],
@@ -603,8 +654,8 @@ function workspace() {
     page === "accounting"
   ) {
     const type = {
-      sales: ["sale", "receipt", "quote", "pos"],
-      purchases: ["purchase", "payment"],
+      sales: ["sale", "receipt", "quote", "pos", "credit"],
+      purchases: ["purchase", "payment", "debit"],
       expenses: ["expense", "payroll", "asset"],
       accounting: ["journal", "reversal"],
     }[page];
@@ -627,7 +678,10 @@ function workspace() {
         : S.write
           ? button(kinds[type[1]], "new:" + type[1])
           : "";
-    actions += create(type[0]);
+    actions +=
+      page === "purchases" && S.require_po
+        ? create("order", "New order")
+        : create(type[0]);
     if (S.write && page === "sales")
       actions = button("Quotation", "new:quote") + actions;
     if (type.includes("sale") || type.includes("purchase"))
@@ -708,7 +762,7 @@ function workspace() {
     if (tab === "Employees" || tab === "Salary payments") {
       actions =
         (owner ? button("Add employee", "new:employee") : "") +
-        create("payroll");
+        (owner ? create("payroll") : "");
       body =
         tab === "Employees"
           ? table(
@@ -770,10 +824,15 @@ function workspace() {
                 "",
               ],
               S.docs
-                .filter((d) => d.kind === "asset" && !d.reversed)
+                .filter(
+                  (d) => d.kind === "asset" && !d.reversed && !disposed(d.id),
+                )
                 .map((d) => {
                   const payments = S.docs.filter(
-                    (x) => x.data.asset === d.id && !x.reversed,
+                    (x) =>
+                      x.kind === "depreciation" &&
+                      x.data.asset === d.id &&
+                      !x.reversed,
                   );
                   const value = sum(payments, (x) => x.total);
                   return [
@@ -846,13 +905,20 @@ function workspace() {
     const asOf = ["Trial balance", "Balance sheet", "Aging"].includes(tab);
     filters = `<div class="bar">${asOf ? "As of" : `From <input type="date" id="from" value="${rangeFrom}" max="${rangeTo}"> to`} <input type="date" id="to" value="${rangeTo}" max="${S.today}">${button("This fiscal year", "fy", "", "link")}</div>`;
     body = report();
-    actions = button("Print", "print", "printer");
+    actions =
+      button("Companies", "portfolio", "building-2") +
+      button("Period closes", "closings", "lock") +
+      button("Print", "print", "printer");
   } else if (page === "audit") {
     subtitle = "Activity in " + esc(S.company.name) + " · Nepal time";
-    body = table(
-      ["Date & time", "User", "Activity"],
-      S.events.map((e) => ["", e.time, esc(e.user), esc(e.message)]),
-    );
+    body =
+      table(
+        ["Date & time", "User", "Activity"],
+        S.events.map((e) => ["", e.time, esc(e.user), esc(e.message)]),
+      ) +
+      (S.moreEvents
+        ? button("Load earlier activity", "earlier", "history", "link")
+        : "");
   } else return settingsPage();
   return (
     heading(pages[page][0], subtitle, actions) +
@@ -869,10 +935,11 @@ function settingsPage() {
       button("New company", "new:company", "plus", "primary"),
     ) +
     `<article class="sheet pad"><h2>${esc(S.company.name)}</h2><p>${esc(S.company.address)} · PAN ${esc(S.company.pan) || "—"} · VAT ${S.company.vat / 100}%</p>${owner ? button("Edit company", "new:settings") : ""}
+ <hr><h2>Sign-in security</h2><p>${S.mfa ? "Authenticator enabled" : S.demo ? "Authenticator setup is disabled for shared demo accounts." : "Add a second step to password sign-in."}</p>${!S.demo && !S.mfa ? button("Set up authenticator", "new:begin_mfa", "shield") : ""}
  <hr><h2>Accounting period</h2><p>FY ${S.fyLabel} · ${S.fy} – ${S.end} · ${S.company.lock ? "Locked through " + S.company.lock : "Open"}</p>${owner ? button("Lock period", "new:lock", "lock") : ""}<hr>
  ${
    owner
-     ? `<h2>Team members</h2><p>Owners manage settings. Accountants can post and reverse transactions. Viewers have read access.</p>${button("Manage access", "new:member")}${table(
+     ? `<h2>Team members</h2><p>Owners manage settings. Accountants can post and reverse transactions. Viewers have read access. Employee profiles and salary descriptions are owner-only. Financial amounts remain visible.</p>${button("Manage access", "new:member")}${table(
          ["Username", "Role"],
          S.members.map((m) => ["", esc(m.user__username), m.role]),
        )}`
@@ -910,8 +977,10 @@ function detail(id) {
        `<p>Subtotal ${fmt(d.total - d.tax)} · VAT (${d.data.vat / 100}% on taxable items) ${fmt(d.tax)}</p>`
      : ""
  }
+ ${d.data.currency && d.data.currency !== "NPR" ? "<p>Rates and discounts in " + esc(d.data.currency) + " · NPR " + d.data.rate / 1000000 + " per unit · Net and tax in NPR</p>" : ""}
+ ${d.data.exchange ? "<p>Exchange " + (d.data.exchange > 0 ? "loss" : "gain") + " NPR " + fmt(Math.abs(d.data.exchange)) + " · Funds transferred NPR " + fmt(d.data.actual) + "</p>" : ""}
  ${d.allocations.map((a) => `<p>Applied to ${S.d[a.invoice].number} &nbsp; ${fmt(a.amount)}</p>`).join("")}
- ${d.data.tds ? `<p>Withheld ${fmt(d.data.tds)} · Net paid ${fmt(d.total - d.data.tds)}</p>` : ""}
+ ${d.data.tds ? `<p>Withheld ${fmt(d.data.tds)} · Net paid ${fmt(d.data.actual ?? d.total - d.data.tds)}</p>` : ""}
  <h2>Total NPR ${fmt(d.total)}</h2>${payable ? `<p>Outstanding NPR ${fmt(d.balance)}</p>` : ""}
  <div class="internal">${
    d.entries.length
@@ -927,7 +996,8 @@ function detail(id) {
      : ""
  }
  <p>Created by ${esc(d.author)} ${d.reversed ? " · Reversed by " + S.d[d.reversed].number : ""}</p></div>
- <footer>${button("Print", "print", "printer")}${S.write && !d.reversed && !["quote", "reversal"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ ${extras(d)}
+ <footer>${button("Print", "print", "printer")}${S.write && (d.kind !== "payroll" || ownerOnly()) && !d.reversed && !["quote", "reversal"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,
@@ -982,14 +1052,72 @@ function go(dest, el) {
     return;
   }
   switch (key) {
+    case "portfolio":
+      portfolioView();
+      break;
+    case "closings":
+      show(
+        "Closed periods",
+        S.closings
+          .map((r, i) => button("Through " + r.day, "snapshot:" + i, "lock"))
+          .join("") || "<p>No closing snapshots recorded yet.</p>",
+      );
+      break;
+    case "snapshot":
+      show(
+        "Trial balance · " + S.closings[arg].day,
+        table(
+          ["Code", "Account", "Class", "Debit", "Credit"],
+          S.closings[arg].balances.map(([code, name, kind, v]) => [
+            "",
+            code,
+            esc(name),
+            kind,
+            ...drcr(v),
+          ]),
+        ),
+        true,
+      );
+      break;
+    case "earlier":
+      api({ action: "audit", scope: S.scope, before: S.events.at(-1).id })
+        .then((data) => {
+          S.events.push(...data.events);
+          S.moreEvents = data.moreEvents;
+          render();
+        })
+        .catch((err) => toast(err.message));
+      break;
     case "menu":
       $("aside").classList.toggle("open");
       break;
     case "close":
       modal.close();
       break;
+    case "order":
+      show("Order details", orderView(arg));
+      break;
+    case "project":
+      show(
+        "Project transactions",
+        documents(S.docs.filter((d) => d.data.project == arg)),
+        true,
+      );
+      break;
+    case "shift":
+      show(
+        "Shift transactions",
+        documents(S.docs.filter((d) => d.data.shift == arg)),
+        true,
+      );
+      break;
+    case "drafts":
+    case "resume":
+    case "discard":
+      checkpoints.handle(key, arg);
+      break;
     case "new":
-      form(arg, id);
+      checkpoints.open(arg, id);
       break;
     case "doc":
       detail(arg);
@@ -1144,8 +1272,10 @@ document.addEventListener("change", (e) => {
   render();
 });
 window.addEventListener("DOMContentLoaded", () =>
-  refresh().catch((e) => {
-    console.error(e);
-    $("#app").textContent = e.message;
-  }),
+  refresh()
+    .then(checkpoints.boot)
+    .catch((e) => {
+      console.error(e);
+      $("#app").textContent = e.message;
+    }),
 );

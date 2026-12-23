@@ -1,0 +1,14 @@
+*
+!books/
+!books/**/*.py
+!khata/
+!khata/*.py
+!static/
+!static/**
+!templates/
+!templates/**
+!manage.py
+!requirements.txt
+**/__pycache__
+**/*.pyc
+**/*.sqlite3*
