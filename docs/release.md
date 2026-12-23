@@ -6,16 +6,20 @@
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 29 backend tests and two Chromium workflows passed on SQLite and PostgreSQL. |
+| Functional tests | 39 backend tests and two Chromium workflows passed on each of SQLite and PostgreSQL. |
+| Accounting | Verified profit and loss transfers, subsequent fiscal years, stale close rejection, manual journal review, month-end schedules, customer limits, VAT and TDS settlement, delayed clearance, batch payroll rollback and split fulfillment. |
+| Frontend | Tested opening journal validation, SKU entry, salary selection, treasury, schedules, credit limits, statements and reconciliation. Checked a 390 px mobile viewport for horizontal page overflow and compressed tabs. |
 | Abrupt interruption | The test killed an isolated Chromium process after a confirmed server save. A new browser with empty storage signed back in and resumed the same page and expense. |
 | Lost response | The server committed the expense and the browser received a network failure. Reload confirmed the existing voucher and exactly one database posting. |
-| Concurrent writes | Four independent workers tested unique numbering, competing settlement and retries with a shared key on both database engines. |
+| Concurrent writes | Four independent workers tested unique numbering, competing settlement, retries with a shared key, credit limits and schedule posting on both database engines. |
 | Reconciliation | The upgraded demo reconciled 214 documents. A separate PostgreSQL backup with a sample voucher was restored and reconciled. |
 | Privacy and access | Tested viewer restrictions, membership boundaries, evidence downloads, MFA replay rejection, throttling, approval separation, draft isolation and discard. |
 | VPS tooling | A non-root Gunicorn service and PostgreSQL started under Docker Compose. Verified the database health route and static files. Caddy accepted the configuration, and the local backup script produced an archive. |
 | Dependency checks | The directly pinned Python runtime packages had no known advisories in the audit response at the time of testing. The scan excludes transitive packages, vendored assets, images and application logic. Repeat before release. |
 
-## Efficiency observations
+## Earlier efficiency observations
+
+The following measurements predate the Finance desk. The current release adds schedule and review records to the workspace response. Repeat these measurements before sizing a production server.
 
 In the development environment with 214 sample documents, an unchanged state refresh dropped from 187,937 bytes to 16,107 bytes. The median of six local Django test-client requests dropped from 109.1 ms to 16.9 ms. A full first request still returned 176,665 bytes. These observations exclude network delay, browser rendering and production load.
 
@@ -26,8 +30,8 @@ The Compose configuration specifies 512 MiB per service. This cloud Docker daemo
 ## Release risks and boundaries
 
 - **Statutory compliance.** The 13% example VAT rate is configurable. TDS is entered manually. A printed voucher has no implied tax authority approval. No external tax service was contacted.
-- **Financial controls.** The period snapshot captures balanced ledger totals. Formal year-end profit appropriation, statutory closing and consolidation eliminations require further work. An owner can change the purchase-order policy. The application audit trail can be changed by a database administrator.
+- **Financial controls.** The period snapshot captures balanced ledger totals. Fiscal closing transfers unclosed nominal balances to retained earnings. Accountant validation, statutory appropriations and consolidation eliminations remain open. Owners can change the purchase-order and manual journal policies. The application audit trail can be changed by a database administrator.
 - **Privacy.** All company members can see financial entries, including salary expense amounts. Owners have access to individual employee data. Use a dedicated, private instance and train users to avoid personal data in unrestricted memos. Enrollment is optional. Untrusted attachments require malware scanning before use.
 - **Recovery.** Wait for the save confirmation. Encryption protects stored drafts, not compromised devices or authenticated sessions. A private key backup is essential. Unsaved keystrokes, simultaneous edits in multiple tabs, physical disk failure and a disaster recovery event have different recovery guarantees.
 - **Operations.** No live domain, production TLS certificate, off-site repository, alerting service or VPS was configured. The systemd schedule parsed, but this cloud environment lacks a system Docker service for exercising the timer. Test it on the actual host. HSTS subdomain and preload warnings remain intentional until the deployment domain is reviewed.
-- **Scope.** This is an application-level review and local verification. Independent penetration testing, legal review, tax certification, recovery drills at customer scale and enterprise acceptance are outstanding.
+- **Scope.** This is an application-level review and local verification. Independent penetration testing, legal and accounting review, recovery drills at customer scale and enterprise acceptance are outstanding. External tax submission is outside this release.

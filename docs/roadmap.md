@@ -2,6 +2,18 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Accounting work plan
+
+Local books include PAN, VAT and TDS records. External tax submission is outside the product scope. No tax authority credentials are needed to run the application.
+
+- [x] Review opening journal data, post opening balances, require independent manual journal review, record cash transfers and borrowing.
+- [x] Customer credit limits, statements including advances and aging bands.
+- [x] Monthly journal schedules with manual confirmation for prepayments and deferred income.
+- [x] Local VAT and TDS settlement, financial reporting and fiscal close to retained earnings.
+- [x] Verify posting, permission boundaries, retries, recovery and browser workflows on test data.
+- [x] Post salary batches with manual TDS and support SKU scanners that send Enter.
+- [x] Post partial deliveries and track the remaining approved order quantities.
+
 ## Implemented in the pilot
 
 - [x] Double-entry journals, general ledger, stock and tax controls, reversals and idempotent posting.
@@ -10,7 +22,7 @@ This checklist separates implemented pilot features from remaining engineering a
 - [x] Foreign-currency conversion at invoice entry and realized exchange differences on single-document settlements.
 - [x] Bank CSV import and matching, permanent period locks with trial balance snapshots, and company comparisons.
 - [x] Warehouse transfers, average cost by location, physical counts, opening stock, and component-to-finished-item production runs.
-- [x] Sales and purchase orders with separate preparer and reviewer, optional purchase-order enforcement and full-order fulfillment.
+- [x] Sales and purchase orders with separate preparer and reviewer, optional purchase-order enforcement and partial or full fulfillment.
 - [x] Employee records, salary vouchers, asset depreciation, disposal, expense budgets, project tagging and cost reports.
 - [x] CRM pipeline, conversion to customer, POS drawer shifts, document evidence and role-based download access.
 - [x] Authenticator enrollment, replay checks, password throttling, private user provisioning, salary identity restrictions and audit history.
@@ -22,7 +34,7 @@ This checklist separates implemented pilot features from remaining engineering a
 
 ### Launch priority
 
-- [ ] Nepal statutory invoice templates, effective-dated tax rules, payroll deductions and reporting, IRD/CBMS integration, retries, reconciliation and certification where required.
+- [ ] Nepal statutory invoice templates, effective-dated tax rules, payroll deductions and reporting. Verify permitted billing methods before issuing official invoices.
 - [ ] Rehearse migration of existing customers, outstanding invoices, assets and stock with real references and an approved opening journal. Resolve migration conflicts in reserved account codes.
 - [ ] Verify annual closing, retained earnings, VAT filings, TDS categories, return numbering, tax on asset disposals, stock write-downs and backdated adjustments against accountant-approved cases.
 - [ ] Complete privacy design for payroll totals and staff duties. Add enforceable MFA policy, secure administrative recovery, tamper-resistant audit retention, attachment scanning, data retention controls and independent testing.
@@ -30,9 +42,9 @@ This checklist separates implemented pilot features from remaining engineering a
 
 ### Extended workflows
 
-- [ ] Partial order shipments and receipt tracking, credit limits and overrides, serial/batch/expiry control, landed costs, stock reservations, barcode workflows and purchase matching.
+- [ ] Separate delivery notes and receipt documents, credit overrides, serial/batch/expiry control, landed costs, stock reservations, barcode labels and three-way purchase matching.
 - [ ] Branch accounting and eliminations, separate foreign currency ledgers, period-end FX revaluation, bank feeds and many-to-many statement matching.
-- [ ] Recurring entries and deferred revenue schedules, leave and full payroll runs, fixed-asset tax books, approval thresholds and configurable approval chains.
+- [ ] Unattended recurring posting, leave and statutory payroll, fixed-asset tax books, approval thresholds and configurable approval chains.
 - [ ] Versioned bills of materials, production planning, labor and overhead allocation, work in progress, returns against closed POS shifts, offline POS and receipt printers.
 - [ ] Advanced CRM activities, documents and OCR, project budgets and time tracking, integrations, optional forecasting and reviewed AI assistance.
 
@@ -45,5 +57,4 @@ This checklist separates implemented pilot features from remaining engineering a
 
 - [ ] Confirm the legal entity, product name, approved roles, tax registration, actual tax treatments and invoice series. Have a Nepal CA validate statutory output.
 - [ ] Select a VPS, domain, DNS and protected backup destination. Agree on recovery point, recovery time, availability and retention objectives.
-- [ ] Obtain any required integration approval and sandbox credentials through secure environment settings. Verify the production endpoint with the authority before enabling real submissions.
 - [ ] Complete security, third-party license, privacy, distribution and support review. Conduct a supervised parallel accounting period before switching over.

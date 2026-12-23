@@ -88,6 +88,9 @@ CONTROL = {
     "5000",
 }
 PREFIX = dict(
+    year_end="YE",
+    tax_payment="TAX",
+    funds="FT",
     advance="ADV",
     apply="SET",
     credit="CN",
@@ -230,7 +233,24 @@ def lines(data):
     return rows
 
 
-def post(c, user, kind, data, *, order=None):
+def journal_lines(c, data):
+    allowed = set(c.account_set.values_list("code", flat=True)) - CONTROL
+    entries = []
+    for row in lines(data):
+        code = row.get("account")
+        require(code in allowed, "Use dedicated vouchers for control accounts.")
+        dr = amount(row.get("debit"))
+        cr = amount(row.get("credit"))
+        require(bool(dr) != bool(cr), "Each line needs either a debit or a credit.")
+        entries.append((code, dr - cr))
+    require(len(set(k for k, v in entries)) >= 2, "Choose at least two accounts.")
+    require(sum(v for k, v in entries) == 0, "Debits and credits must balance.")
+    total = sum(v for k, v in entries if v > 0)
+    require(0 < total <= LIMIT, "Document total out of range.")
+    return entries, total
+
+
+def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approved=False):
     require(kind in PREFIX, "Unknown voucher.")
     day = read_day(data.get("day"))
     require(day <= localdate(), "Posting date cannot be in the future.")
@@ -270,7 +290,16 @@ def post(c, user, kind, data, *, order=None):
         )
     from .adjustments import adjustments, extra_voucher
 
-    if kind in adjustments:
+    if kind == "year_end":
+        require(closing, "Review the fiscal closing first.")
+        entries = closing
+        total = sum(v for k, v in entries if v > 0)
+    elif kind in ("funds", "tax_payment"):
+        from .finance import funds_entries
+
+        entries, total, details = funds_entries(c, kind, data, day, cash)
+        info.update(details)
+    elif kind in adjustments:
         extra = extra_voucher(c, kind, data, day, warehouse, cash)
         party, total, tax, entries, moves, allocations, due = (
             extra.party,
@@ -329,6 +358,12 @@ def post(c, user, kind, data, *, order=None):
             price = amount(row.get("price"))
             require(q > 0 and price > 0, "Check the quantity and unit price.")
             gross = rounded(q * price, 1000)
+            prior = 0
+            if order:
+                # Price and VAT use cumulative rounding so split deliveries
+                # add up to the approved total, including fractional units.
+                prior = rounded(row["prior_qty"] * price, 1000)
+                gross = rounded((row["prior_qty"] + q) * price, 1000) - prior
             discount = amount(row.get("discount"))
             foreign = gross - discount
             info["foreign_net"] += foreign
@@ -337,7 +372,11 @@ def post(c, user, kind, data, *, order=None):
                 0 < net <= LIMIT,
                 "Enter positive quantity and price, with discount below line value.",
             )
-            vat = rounded(net * c.vat, 10000) if p.taxable else 0
+            vat = (
+                rounded((net + prior) * c.vat, 10000) - rounded(prior * c.vat, 10000)
+                if p.taxable
+                else 0
+            )
             total += net + vat
             tax += vat
             info["lines"].append(
@@ -372,6 +411,17 @@ def post(c, user, kind, data, *, order=None):
             entries.extend([("1300", tax), ("2000", -total)])
         elif kind != "quote":
             entries.extend([("2100", -tax), (cash if kind == "pos" else "1100", total)])
+            if kind == "sale" and party.credit_limit is not None:
+                outstanding = (
+                    Entry.objects.filter(document__party=party, account__code="1100").aggregate(
+                        value=Sum("amount")
+                    )["value"]
+                    or 0
+                )
+                require(
+                    outstanding + total <= party.credit_limit,
+                    "Credit limit exceeded. Record a receipt or ask the owner to review the limit.",
+                )
     elif kind in ("payment", "receipt"):
         outgoing = kind == "payment"
         total = 0
@@ -478,22 +528,43 @@ def post(c, user, kind, data, *, order=None):
         info["tds"] = tds
         entries = [(code, total), (cash, tds - total), ("2200", -tds)]
     elif kind == "journal":
+        require(not c.review_journals or approved or schedule, "Submit this journal for review.")
         require(memo, "Enter a journal description.")
-        total = 0
-        for row in lines(data):
-            code = row.get("account")
-            require(
-                code in accounts and code not in CONTROL,
-                "Use dedicated vouchers for control accounts.",
-            )
-            dr = amount(row.get("debit"))
-            cr = amount(row.get("credit"))
-            require(bool(dr) != bool(cr), "Each line needs either a debit or a credit.")
-            entries.append((code, dr - cr))
-            total += dr
-        require(len(set(k for k, v in entries)) >= 2, "Choose at least two accounts.")
+        entries, total = journal_lines(c, data)
+        if schedule:
+            info.update(schedule=schedule.pk, installment=schedule.posted + 1)
     else:
         original = fetch(Document, c, data.get("original"))
+        require(original.kind != "year_end", "A fiscal closing cannot be reversed.")
+        if original.kind == "funds" and original.data.get("purpose") == "Borrow":
+            principal = (
+                Entry.objects.filter(
+                    document__company=c, account__code="2300", document__day__lte=day
+                ).aggregate(net=Sum("amount"))["net"]
+                or 0
+            )
+            require(
+                -principal >= original.total
+                and not c.document_set.filter(
+                    kind="funds", data__purpose="Repay", day__gt=day, reversal__isnull=True
+                ).exists(),
+                "Reverse dependent loan repayments first.",
+            )
+        if original.data.get("order"):
+            order_id = original.data["order"]
+            earlier = c.document_set.filter(data__order=order_id, reversal__isnull=True)
+            require(
+                not earlier.filter(pk__gt=original.pk).exists(),
+                "Reverse the most recent delivery first.",
+            )
+            c.order_set.filter(pk=order_id).update(
+                voucher=None,
+                status="Partial" if earlier.filter(pk__lt=original.pk).exists() else "Approved",
+            )
+        if original.data.get("schedule"):
+            from .finance import undo_installment
+
+            undo_installment(c, original, day)
         require(
             not c.document_set.filter(
                 kind__in=["credit", "debit"], data__against=original.id, reversal__isnull=True
@@ -629,6 +700,7 @@ def execute(user, cid, data):
         require(prior.user == user and prior.digest == digest, "Request identifier already used.")
         return prior.result
     result = {}
+    from .finance import finance, finance_actions
     from .operations import operate, operations
 
     if action in (
@@ -645,7 +717,9 @@ def execute(user, cid, data):
         "count",
     ):
         require(role == "Owner", "Only the owner can change these settings.")
-    if action in operations:
+    if action in finance_actions or (action == "journal" and c.review_journals):
+        message, result = finance(c, user, role, action, data)
+    elif action in operations:
         message, result = operate(c, user, role, action, data)
     elif action == "settings":
         for k, v in company_values(data).items():
@@ -737,8 +811,9 @@ def execute(user, cid, data):
             data.get("expected_cleared", bool(e.cleared)) == bool(e.cleared),
             "Clearance changed. Reload the bank register.",
         )
-        require(not c.lock or e.document.day > c.lock, "That period is locked.")
+        require(not c.lock or not e.cleared or e.cleared > c.lock, "That period is locked.")
         e.cleared = None if e.cleared else read_day(data.get("day"))
+        require(not c.lock or not e.cleared or e.cleared > c.lock, "That period is locked.")
         require(
             not e.cleared or e.document.day <= e.cleared <= localdate(), "Invalid statement date."
         )
@@ -747,6 +822,15 @@ def execute(user, cid, data):
     else:
         doc = post(c, user, action, data)
         if doc.kind == "reversal":
+            require(
+                role == "Owner"
+                or not (
+                    doc.reversal_of.data.get("schedule")
+                    or doc.reversal_of.kind == "journal"
+                    and c.review_journals
+                ),
+                "Only the owner can reverse a controlled journal.",
+            )
             require(
                 role == "Owner" or doc.reversal_of.kind != "payroll",
                 "Payroll requires owner access.",

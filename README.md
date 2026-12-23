@@ -26,6 +26,10 @@ KHATA_DEMO=1 python manage.py runserver 127.0.0.1:3000
 
 Demo mode uses `demo.sqlite3`, automatically signs visitors into one shared sample account and saves changes. Never expose it publicly or enter confidential data. Repeating the seed command preserves the existing demo. Run each management command with the same mode as the target database.
 
+## Accounting workflows
+
+Use the [Finance desk guide](docs/finance.md) for opening balances, credit control, journal approval, payroll batches, settlements, schedules, reports and year-end closing. Tax records stay local. There is no online tax filing or invoice submission.
+
 ## Try a complete workflow
 
 1. In **Contacts**, add a supplier and customer. In **Inventory**, add a stock item with a selling price. For services, disable inventory tracking.
@@ -55,7 +59,7 @@ A shutdown before the save confirmation can lose the most recent keystrokes. Pas
 ## Operations
 
 - Open a posted invoice or bill for a credit or debit note. Choose one original line per note. The program applies the original tax and reduces the open balance first. Confirm the cash or bank refund for excess credit. Use **Attach evidence** for PDF or image files up to 2 MB.
-- **Orders** supports sales and purchase orders. A different owner or accountant reviews submitted quantities and prices. Fulfillment creates a complete invoice or bill. Enable the purchase approval policy to require approved orders for purchase bills.
+- **Orders** supports sales and purchase orders. A different owner or accountant reviews submitted quantities and prices. Each partial or full delivery creates an invoice or bill and updates the remaining quantities. Enable the purchase approval policy to require approved orders for purchase bills.
 - **Warehouses** tracks moving average cost by location. Transfer stock, enter opening counts and production runs, or record adjustments. Production transfers component value into finished stock.
 - **Advances** applies customer deposits and supplier prepayments to matching open documents. **Bank matches** accepts CSV text with date,reference,amount headers and exact signed NPR amounts.
 - **Projects** shows tagged income, expenses and budget remaining. **CRM** tracks opportunities and converts won leads into customers. **Registers** tracks cashier shifts and cash variances. Review historical cash refunds separately from the drawer count.

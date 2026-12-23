@@ -19,6 +19,76 @@
   background: var(--surface);
   font-synthesis: none;
 }
+#salaryList input[type="number"] {
+  width: 125px;
+}
+#salaryList input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--green);
+}
+#payTotal {
+  text-align: right;
+  font-weight: 600;
+}
+.financeTiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+button.financeTile {
+  display: grid;
+  text-align: left;
+  height: auto;
+  justify-content: stretch;
+  padding: 17px;
+  gap: 11px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+}
+.financeTile span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #42516a;
+}
+.financeTile svg {
+  color: var(--green);
+}
+.financeTile strong {
+  font-size: clamp(16px, 1.55vw, 24px);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.financeTile small {
+  white-space: normal;
+  color: var(--muted);
+}
+.financeIntro span {
+  flex: 1 1 290px;
+  line-height: 1.6;
+}
+.financeIntro .actions {
+  flex-wrap: wrap;
+}
+label.financeHidden:not(.period) {
+  display: none;
+}
+@media (max-width: 1000px) {
+  .financeTiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+  button.financeTile {
+    padding: 12px;
+    gap: 8px;
+  }
+  .financeTile span {
+    font-size: 12px;
+    white-space: normal;
+  }
+}
 * {
   box-sizing: border-box;
 }
@@ -702,6 +772,7 @@ tr[data-go]:hover {
   gap: 4px;
 }
 .tabs button {
+  flex: none;
   color: var(--muted);
   height: 34px;
 }
@@ -977,9 +1048,53 @@ select:focus {
   }
   .tabs {
     min-width: 100%;
+    flex-wrap: wrap;
   }
 }
 @media (max-width: 610px) {
+  .tabs button {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .treasury table,
+  .treasury tbody {
+    display: block;
+  }
+  .treasury thead {
+    position: absolute;
+    clip-path: inset(100%);
+  }
+  .treasury tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border);
+  }
+  .treasury tbody td {
+    border: 0;
+    padding: 0;
+  }
+  .treasury td:nth-child(3) {
+    grid-area: 1/1;
+    font-weight: 600;
+  }
+  .treasury td:nth-child(5) {
+    grid-area: 1/2;
+    text-align: right;
+  }
+  .treasury td:nth-child(1),
+  .treasury td:nth-child(2),
+  .treasury td:nth-child(4) {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .treasury td:nth-child(2) {
+    text-align: right;
+  }
+  .treasury td:nth-child(4) {
+    grid-area: 3/1;
+  }
   .search span,
   .divider {
     display: none;

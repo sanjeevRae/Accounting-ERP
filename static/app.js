@@ -14,7 +14,7 @@ const icons = () =>
   lucide.createIcons({ attrs: { width: 18, height: 18, "stroke-width": 1.8 } });
 const sum = (list, fn = (x) => x) => list.reduce((s, x) => s + fn(x), 0);
 const fmt = (v, dp = 2) =>
-  (v / 100).toLocaleString("en-US", {
+  (Object.is(v, -0) ? 0 : v / 100).toLocaleString("en-US", {
     minimumFractionDigits: dp,
     maximumFractionDigits: dp,
   });
@@ -46,6 +46,7 @@ const pages = {
   contacts: ["Contacts", "users"],
   inventory: ["Inventory", "package"],
   accounting: ["Accounting", "book-open"],
+  finance: ["Finance desk", "landmark"],
   resources: ["Payroll & assets", "briefcase-business"],
   reports: ["Reports", "chart-column"],
   audit: ["Audit trail", "history"],
@@ -208,7 +209,7 @@ function render() {
   $("#app").innerHTML = `<aside>${brand}
  ${button(`<span class="companyLogo">${icon("building-2")}</span><span>${esc(S.company.name)}</span>${icon("chevrons-up-down")}`, "companies", "", "company")}
  <nav><small>Workspace</small>${["dashboard", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
- <small>Management</small>${["contacts", "inventory", "accounting", "operations", "resources", "reports"].map(nav).join("")}</nav>
+ <small>Management</small>${["contacts", "inventory", "accounting", "finance", "operations", "resources", "reports"].map(nav).join("")}</nav>
  <div class="bottom">${nav("audit")}${nav("settings")}</div>
  </aside><div class="veil" data-go="menu"></div>
  <main><div class="top">
@@ -285,7 +286,9 @@ function dashboard() {
   const windows = Array.from({ length: n * 2 }, (_, i) => month(start, i - n));
   const data = windows.map((day) => {
     const end = month(day, 1),
-      rows = S.entries.filter((e) => e.doc.day >= day && e.doc.day < end);
+      rows = S.entries.filter(
+        (e) => e.doc.kind !== "year_end" && e.doc.day >= day && e.doc.day < end,
+      );
     const income = -sum(
       rows.filter((e) => e.kind === "Income"),
       (e) => e.amount,
@@ -327,7 +330,12 @@ function dashboard() {
     .map((a) => [
       a.name,
       sum(
-        S.entries.filter((e) => e.account === a.id && e.doc.day >= start),
+        S.entries.filter(
+          (e) =>
+            e.doc.kind !== "year_end" &&
+            e.account === a.id &&
+            e.doc.day >= start,
+        ),
         (e) => e.amount,
       ),
     ])
@@ -448,16 +456,20 @@ const drcr = (v) => [money(Math.max(0, v)), money(Math.max(0, -v))];
 function report() {
   const rows = S.entries.filter((e) => e.doc.day <= rangeTo);
   const during = rows.filter((e) => e.doc.day >= rangeFrom);
-  const balance = (a, list = rows) =>
-    sum(
-      list.filter((e) => e.account === a.id),
-      (e) => e.amount,
-    );
-  const total = (kind, list = rows) =>
-    sum(
-      list.filter((e) => e.kind === kind),
-      (e) => e.amount,
-    );
+  // Each date selection needs just one ledger pass for all accounts and classes.
+  const totalsByList = new Map();
+  function total(key, list = rows) {
+    if (!totalsByList.has(list)) {
+      const index = new Map();
+      for (const entry of list) {
+        for (const k of [entry.account, entry.kind])
+          index.set(k, (index.get(k) || 0) + entry.amount);
+      }
+      totalsByList.set(list, index);
+    }
+    return totalsByList.get(list).get(key) || 0;
+  }
+  const balance = (a, list = rows) => total(a.id, list);
   if (tab === "General ledger") {
     account ||= S.accounts[0].code;
     const matches = rows.filter((e) => e.code === account);
@@ -514,7 +526,7 @@ function report() {
   }
   if (tab === "Profit & loss" || tab === "Balance sheet") {
     const pl = tab === "Profit & loss",
-      list = pl ? during : rows;
+      list = pl ? during.filter((e) => e.doc.kind !== "year_end") : rows;
     const types = pl ? ["Income", "Expense"] : ["Asset", "Liability", "Equity"];
     const net = -total("Income", list) - total("Expense", list);
     return table(
@@ -574,14 +586,22 @@ function report() {
             d.kind !== "quote" &&
             d.day >= rangeFrom &&
             d.day <= rangeTo &&
-            (d.tax || d.data.tds || S.d[d.original]?.data.tds),
+            (d.tax ||
+              d.data.tds ||
+              S.d[d.original]?.data.tds ||
+              d.kind === "tax_payment" ||
+              S.d[d.original]?.kind === "tax_payment"),
         ),
       )
     );
   }
   if (tab === "Cash flow") {
     const liquid = (e) => ["1000", "1010"].includes(e.code);
-    const list = during.filter(liquid);
+    const byVoucher = new Map();
+    for (const e of during.filter(liquid)) {
+      byVoucher.set(e.doc.id, (byVoucher.get(e.doc.id) || 0) + e.amount);
+    }
+    const list = Array.from(byVoucher.values(), (amount) => ({ amount }));
     return table(
       ["Cash & bank movements", "NPR"],
       [
@@ -606,23 +626,24 @@ function report() {
       ],
     );
   }
-  if (tab === "Aging") {
+  if (tab === "Statements") return partyStatement(rows);
+  if (tab === "Reconciliation") return reconciliationReport(rows);
+  if (tab === "Account movements") return movementReport(rows);
+  if (tab === "Monthly results") return monthlyReport(during);
+  if (tab === "Aging" || tab === "Aging bands") {
     const valid = S.docs.filter(
       (d) => d.day <= rangeTo && !(S.d[d.reversed]?.day <= rangeTo),
     );
-    const payments = valid.flatMap((d) => d.allocations);
+    const payments = new Map();
+    for (const d of valid)
+      for (const a of d.allocations)
+        payments.set(a.invoice, (payments.get(a.invoice) || 0) + a.amount);
+    if (tab === "Aging bands") return agingBands(valid, payments);
     return table(
       ["Party", "Invoice", "Due", "Days overdue", "Outstanding"],
       valid
         .filter((d) => ["sale", "purchase"].includes(d.kind))
-        .map((d) => [
-          d,
-          d.total -
-            sum(
-              payments.filter((a) => a.invoice === d.id),
-              (a) => a.amount,
-            ),
-        ])
+        .map((d) => [d, d.total - (payments.get(d.id) || 0)])
         .filter(([, v]) => v)
         .map(([d, v]) => [
           "doc:" + d.id,
@@ -636,6 +657,7 @@ function report() {
   }
 }
 function workspace() {
+  if (page === "finance") return financeView();
   if (page === "operations") return operationsView();
   let actions = "",
     body = "",
@@ -762,6 +784,9 @@ function workspace() {
     if (tab === "Employees" || tab === "Salary payments") {
       actions =
         (owner ? button("Add employee", "new:employee") : "") +
+        (owner && S.staff.length
+          ? button("Run payroll", "new:pay_run", "users")
+          : "") +
         (owner ? create("payroll") : "");
       body =
         tab === "Employees"
@@ -794,7 +819,12 @@ function workspace() {
                   b.year === Number(S.fyLabel.slice(0, 4)),
               )?.amount || 0;
             const actual = sum(
-              S.entries.filter((e) => e.account === a.id && e.doc.day >= S.fy),
+              S.entries.filter(
+                (e) =>
+                  e.doc.kind !== "year_end" &&
+                  e.account === a.id &&
+                  e.doc.day >= S.fy,
+              ),
               (e) => e.amount,
             );
             return [
@@ -873,7 +903,7 @@ function workspace() {
               (e) => e.amount,
             ),
           ));
-    actions = create("journal");
+    actions = writeBtn("Transfer funds", "funds", "") + create("journal");
     body = table(
       ["Date", "Reference", "Party / Description", "In", "Out", "Cleared"],
       list
@@ -900,9 +930,20 @@ function workspace() {
       "Cash flow",
       "VAT & TDS",
       "Aging",
+      "Aging bands",
+      "Statements",
+      "Account movements",
+      "Monthly results",
+      "Reconciliation",
     ]);
     search = false;
-    const asOf = ["Trial balance", "Balance sheet", "Aging"].includes(tab);
+    const asOf = [
+      "Trial balance",
+      "Balance sheet",
+      "Aging",
+      "Aging bands",
+      "Reconciliation",
+    ].includes(tab);
     filters = `<div class="bar">${asOf ? "As of" : `From <input type="date" id="from" value="${rangeFrom}" max="${rangeTo}"> to`} <input type="date" id="to" value="${rangeTo}" max="${S.today}">${button("This fiscal year", "fy", "", "link")}</div>`;
     body = report();
     actions =
@@ -981,7 +1022,19 @@ function detail(id) {
  ${d.data.exchange ? "<p>Exchange " + (d.data.exchange > 0 ? "loss" : "gain") + " NPR " + fmt(Math.abs(d.data.exchange)) + " · Funds transferred NPR " + fmt(d.data.actual) + "</p>" : ""}
  ${d.allocations.map((a) => `<p>Applied to ${S.d[a.invoice].number} &nbsp; ${fmt(a.amount)}</p>`).join("")}
  ${d.data.tds ? `<p>Withheld ${fmt(d.data.tds)} · Net paid ${fmt(d.data.actual ?? d.total - d.data.tds)}</p>` : ""}
- <h2>Total NPR ${fmt(d.total)}</h2>${payable ? `<p>Outstanding NPR ${fmt(d.balance)}</p>` : ""}
+ ${d.kind === "tax_payment" ? `<p>${esc(d.data.purpose)} · Input VAT applied NPR ${fmt(d.data.offset)} · Payment NPR ${fmt(d.data.paid)}</p>` : ""}
+ ${d.kind === "funds" ? `<p>${esc(d.data.purpose)}${d.data.principal ? " · Principal " + fmt(d.data.principal) + " · Interest " + fmt(d.data.interest) : ""}</p>` : ""}
+ ${
+   d.kind === "year_end"
+     ? `<p>Net result transferred to retained earnings · NPR ${fmt(
+         -sum(
+           d.entries.filter((e) => S.a[e.account].code === "3100"),
+           (e) => e.amount,
+         ),
+       )}</p>`
+     : ""
+ }
+ <h2>${d.kind === "year_end" ? "Total debits" : "Total"} NPR ${fmt(d.total)}</h2>${payable ? `<p>Outstanding NPR ${fmt(d.balance)}</p>` : ""}
  <div class="internal">${
    d.entries.length
      ? `<h3>Journal entries</h3>` +
@@ -997,7 +1050,7 @@ function detail(id) {
  }
  <p>Created by ${esc(d.author)} ${d.reversed ? " · Reversed by " + S.d[d.reversed].number : ""}</p></div>
  ${extras(d)}
- <footer>${button("Print", "print", "printer")}${S.write && (d.kind !== "payroll" || ownerOnly()) && !d.reversed && !["quote", "reversal"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (d.kind !== "payroll" && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,
@@ -1036,11 +1089,13 @@ function go(dest, el) {
       tab = "All transactions";
     }
     if (key === "ledger") {
+      if (page !== "reports") {
+        rangeFrom = S.docs.at(-1)?.day || S.fy;
+        rangeTo = S.today;
+      }
       page = "reports";
       tab = "General ledger";
       account = arg;
-      rangeFrom = S.docs.at(-1)?.day || S.fy;
-      rangeTo = S.today;
     }
     if (key === "tab") tab = arg;
     if (key === "fy") {
@@ -1052,6 +1107,30 @@ function go(dest, el) {
     return;
   }
   switch (key) {
+    case "opsTab":
+      page = "operations";
+      tab = arg;
+      render();
+      break;
+    case "openingCsv":
+      openingCsv();
+      break;
+    case "loadOpening":
+      loadOpening();
+      break;
+    case "refreshFinance":
+      refresh().catch((e) => toast(e.message));
+      break;
+    case "fiscal":
+      previewFiscalClose();
+      break;
+    case "statementFor":
+      modal.close();
+      partyFilter = arg;
+      page = "reports";
+      tab = "Statements";
+      render();
+      break;
     case "portfolio":
       portfolioView();
       break;
@@ -1125,7 +1204,8 @@ function go(dest, el) {
     case "party":
       show(
         esc(S.p[arg].name),
-        documents(S.docs.filter((d) => d.party == arg)),
+        button("View statement", "statementFor:" + arg, "file-text") +
+          documents(S.docs.filter((d) => d.party == arg)),
         true,
       );
       break;
@@ -1253,6 +1333,9 @@ document.addEventListener("change", (e) => {
   const t = e.target;
   if (!t.value) return;
   switch (t.id) {
+    case "partyFilter":
+      partyFilter = t.value;
+      break;
     case "period":
       period = t.value;
       break;

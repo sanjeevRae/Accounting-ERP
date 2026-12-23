@@ -97,6 +97,9 @@ def state(request, data):
         result.update(available(m))
     c = m.company
     owner = m.role == "Owner"
+    from .finance import finance_state
+
+    result.update(finance_state(c, m.role))
     result.update(
         warehouses=list(c.warehouse_set.order_by("id").values_list("name", flat=True)),
         projects=list(c.project_set.values()),
@@ -282,6 +285,13 @@ def api(request):
 
         else:
             require(authorized(request), "Session expired. Reload to sign in.")
+            if action == "closing_preview":
+                from .finance import closing_preview
+
+                m = request.user.membership_set.select_related("company").get(
+                    company_id=data["cid"], role="Owner"
+                )
+                return JsonResponse(closing_preview(m.company))
             if action == "portfolio":
                 from .reports import portfolio
 

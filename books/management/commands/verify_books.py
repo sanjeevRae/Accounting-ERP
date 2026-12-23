@@ -50,6 +50,15 @@ class Command(BaseCommand):
                     check(quantities[key] or not values[key], at)
                 if d.pk in reversed_ids:
                     continue
+                if d.kind == "tax_payment" and d.data["purpose"] == "VAT":
+                    expected["1300"] -= d.data["offset"]
+                    expected["2100"] += d.total
+                    check(sum(e.amount for e in entries if e.account.code == "2100") == d.total, at)
+                    check(
+                        sum(e.amount for e in entries if e.account.code == "1300")
+                        == -d.data["offset"],
+                        at,
+                    )
                 if d.kind in ("sale", "purchase", "advance"):
                     outstanding[d.id] += d.total
                 if d.kind in ("sale", "pos", "purchase", "credit", "debit") and not d.data.get(

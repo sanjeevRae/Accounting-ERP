@@ -10,6 +10,7 @@ class Company(models.Model):
     lock = models.DateField(null=True)
     vat = models.PositiveIntegerField(default=1300)  # basis points
     require_po = models.BooleanField(default=False)
+    review_journals = models.BooleanField(default=False)
 
 
 class Membership(models.Model):
@@ -40,6 +41,7 @@ class Account(Owned):
 
 
 class Party(Owned):
+    credit_limit = models.PositiveBigIntegerField(null=True)
     name = models.CharField(max_length=120)
     kind = models.CharField(max_length=12)
     pan = models.CharField(max_length=9, blank=True)
@@ -189,6 +191,29 @@ class Order(Owned):
     details = models.JSONField()
     status = models.CharField(max_length=20, default="Pending")
     voucher = models.OneToOneField(Document, null=True, on_delete=models.PROTECT)
+
+
+class JournalRequest(Owned):
+    author = models.ForeignKey(User, on_delete=models.PROTECT, related_name="+")
+    reviewer = models.ForeignKey(User, on_delete=models.PROTECT, null=True, related_name="+")
+    day = models.DateField()
+    payload = models.JSONField()
+    total = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=12, default="Pending")
+    reason = models.CharField(max_length=250, blank=True)
+    voucher = models.OneToOneField(Document, null=True, on_delete=models.PROTECT)
+
+
+class Schedule(Owned):
+    start = models.DateField()
+    due = models.DateField(null=True)
+    memo = models.CharField(max_length=250)
+    debit = models.ForeignKey(Account, on_delete=models.PROTECT, related_name="+")
+    credit = models.ForeignKey(Account, on_delete=models.PROTECT, related_name="+")
+    total = models.PositiveBigIntegerField()
+    months = models.PositiveSmallIntegerField()
+    posted = models.PositiveSmallIntegerField(default=0)
+    stopped = models.BooleanField(default=False)
 
 
 class Statement(Owned):

@@ -3,6 +3,7 @@
 import base64
 import csv
 import hashlib
+from decimal import Decimal
 from io import StringIO
 
 from django.utils.timezone import localdate, now
@@ -38,6 +39,51 @@ operations = {
     "close_shift",
     "evidence",
 }
+
+
+def fulfill_order(c, user, o, data):
+    require(
+        o.status in ("Approved", "Partial") and not o.voucher_id, "Select an open approved order."
+    )
+    day = read_day(data.get("day"))
+    require(day >= o.day, "Fulfillment precedes order.")
+    previous = c.document_set.filter(data__order=o.id, reversal__isnull=True)
+    require(not previous.filter(day__gt=day).exists(), "Use chronological delivery dates.")
+    delivered = {}
+    for doc in previous:
+        for row in doc.data["lines"]:
+            pid = row["product"]
+            delivered[pid] = delivered.get(pid, 0) + row["qty"]
+    requested = data.get("deliver")
+    require(requested is None or isinstance(requested, dict), "Check the delivery quantities.")
+    approved = {str(line["product"]) for line in o.details["lines"]}
+    require(requested is None or requested.keys() <= approved, "Choose only approved items.")
+    selected = []
+    complete = True
+    for line in o.details["lines"]:
+        pid = line["product"]
+        done = delivered.get(pid, 0)
+        remaining = amount(line["qty"], 1000) - done
+        q = remaining if requested is None else amount(requested.get(str(pid)), 1000)
+        require(q <= remaining, "Delivery exceeds the remaining order quantity.")
+        complete &= q == remaining
+        if q:
+            selected.append({**line, "qty": str(Decimal(q) / 1000), "prior_qty": done})
+    require(selected, "Enter a delivery quantity.")
+    kind = "purchase" if o.party.kind == "supplier" else "sale"
+    payload = {k: data.get(k, "") for k in ("day", "due", "reference", "warehouse", "project")}
+    payload.update(o.details, party=o.party_id)
+    payload["lines"] = selected
+    doc = post(c, user, kind, payload, order=o)
+    if complete:
+        require(
+            sum(previous.values_list("total", flat=True)) == o.details["total"],
+            "Invoice total differs from the approved amount.",
+        )
+        o.voucher = doc
+    o.status = "Fulfilled" if complete else "Partial"
+    o.save()
+    return doc
 
 
 def operate(c, user, role, action, data):
@@ -119,21 +165,9 @@ def operate(c, user, role, action, data):
         msg = f"{status} order #{o.pk}"
     elif action == "fulfill":
         o = fetch(Order, c, data.get("id"))
-        require(
-            o.status == "Approved" and not o.voucher_id, "Select an approved, unfulfilled order."
-        )
-        day = read_day(data.get("day"))
-        require(day >= o.day, "Fulfillment precedes order.")
-        kind = "purchase" if o.party.kind == "supplier" else "sale"
-        payload = {k: data.get(k, "") for k in ("day", "due", "reference", "warehouse", "project")}
-        payload.update(o.details, party=o.party_id)
-        doc = post(c, user, kind, payload, order=o)
-        require(doc.total == o.details["total"], "Invoice no longer matches approved amount.")
-        o.voucher = doc
-        o.status = "Fulfilled"
-        o.save()
+        doc = fulfill_order(c, user, o, data)
         result["doc"] = doc.pk
-        msg = f"Fulfilled order #{o.pk} → {doc.number}"
+        msg = f"Order #{o.pk} · {o.status} → {doc.number}"
     elif action == "statement":
         reader = csv.DictReader(StringIO(field(data, "csv", 500000).lstrip("\ufeff")))
         require(
@@ -177,7 +211,7 @@ def operate(c, user, role, action, data):
             entry = line.entry
             entry.cleared = None
             line.entry = None
-        require(not c.lock or entry.document.day > c.lock, "Locked bank period.")
+        require(not c.lock or line.day > c.lock, "Locked bank period.")
         entry.save(update_fields=["cleared"])
         line.save()
         msg = f"{action.title()} {line.reference} · {entry.document.number}"

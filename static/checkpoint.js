@@ -6,6 +6,7 @@ const checkpoints = (() => {
   const labels = {
     ...kinds,
     ...extraTitles,
+    schedule: financeTitles.schedule,
     party: "Contact",
     product: "Item",
     employee: "Employee",
@@ -38,6 +39,7 @@ const checkpoints = (() => {
     rangeFrom,
     rangeTo,
     account,
+    partyFilter,
     filter: $("#filter")?.value || "",
   });
   let filterTimer;
@@ -58,6 +60,7 @@ const checkpoints = (() => {
     tab = typeof p.tab === "string" ? p.tab : "";
     if (["3", "6", "12"].includes(p.period)) period = p.period;
     if (S.accounts.some((a) => a.code === p.account)) account = p.account;
+    if (S.p[p.partyFilter]) partyFilter = p.partyFilter;
     if (
       /^\d{4}-\d\d-\d\d$/.test(p.rangeFrom) &&
       /^\d{4}-\d\d-\d\d$/.test(p.rangeTo)
@@ -260,6 +263,7 @@ const checkpoints = (() => {
       if (!f) return;
       f.dataset.key = d.key;
       restoreFields(f, d.fields);
+      financeFields();
       if (["receipt", "payment"].includes(d.kind)) {
         allocations();
         for (const row of $$(".line")) {

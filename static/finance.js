@@ -1,0 +1,834 @@
+"use strict";
+function openingCsv() {
+  const offset = glBalance("3300");
+  show(
+    "Load opening journal",
+    `<p>Paste balance sheet lines with the header below. Use plain NPR amounts. Record inventory and open invoices separately. Review the journal on the next screen.</p>
+ <p>Account 3300 needs ${!offset ? "no entry" : (offset > 0 ? "a credit" : "a debit") + " of NPR " + fmt(Math.abs(offset))}.</p>
+ <label>Posting date<input type="date" id="openingDay" value="${S.today}" max="${S.today}"></label>
+ <label>CSV or spreadsheet rows<textarea id="openingText" rows="8" placeholder="code,debit,credit&#10;1010,25000,&#10;3000,,25000"></textarea></label>
+ <div class="error" role="alert"></div><footer>${button("Cancel", "close")}${button("Review journal", "loadOpening", "arrow-right", "primary")}</footer>`,
+    true,
+  );
+}
+function loadOpening() {
+  const day = $("#openingDay").value,
+    error = modal.querySelector(".error");
+  const records = $("#openingText")
+    .value.trim()
+    .split(/\r?\n/)
+    .map((s) => s.split(/[,\t]/).map((x) => x.trim()));
+  if (!day || day > S.today || (S.company.lock && day <= S.company.lock)) {
+    error.textContent = "Select an open posting date.";
+    return;
+  }
+  if (
+    records.shift().join(",") !== "code,debit,credit" ||
+    records.length < 2 ||
+    records.length > 100
+  ) {
+    error.textContent = "Use the header code,debit,credit and 2–100 rows.";
+    return;
+  }
+  const seen = new Set(),
+    paisa = (v) => BigInt(Math.round(Number(v) * 100));
+  let net = 0n,
+    offset = BigInt(glBalance("3300"));
+  for (const [i, row] of records.entries()) {
+    const [code, dr, cr] = row;
+    const a = S.accounts.find((a) => a.code === code);
+    if (
+      !a ||
+      seen.has(code) ||
+      controls.includes(code) ||
+      !["Asset", "Liability", "Equity"].includes(a.kind)
+    ) {
+      error.textContent =
+        "Line " +
+        (i + 2) +
+        " needs a unique, non-control balance sheet account.";
+      return;
+    }
+    if (
+      row.length !== 3 ||
+      ![dr, cr].every((v) => !v || /^\d{1,12}(\.\d{1,2})?$/.test(v)) ||
+      Boolean(paisa(dr)) === Boolean(paisa(cr))
+    ) {
+      error.textContent = "Check debit and credit on line " + (i + 2) + ".";
+      return;
+    }
+    seen.add(code);
+    const value = paisa(dr) - paisa(cr);
+    net += value;
+    if (code === "3300") offset += value;
+  }
+  if (net || offset) {
+    error.textContent = net
+      ? "Debits and credits must match."
+      : "Include the balancing amount for account 3300.";
+    return;
+  }
+  checkpoints.open("journal");
+  $("#lines").replaceChildren();
+  for (const [code, dr, cr] of records) {
+    addLine();
+    const row = $("#lines").lastElementChild;
+    row.querySelector("[name=account]").value = code;
+    row.querySelector("[name=debit]").value = dr;
+    row.querySelector("[name=credit]").value = cr;
+  }
+  modal.querySelector("[name=day]").value = day;
+  modal.querySelector("[name=memo]").value = "Opening balances · " + day;
+  calculate();
+  checkpoints.capture();
+}
+
+function reconciliationReport(rows) {
+  const valid = S.docs.filter(
+    (d) => d.day <= rangeTo && !(S.d[d.reversed]?.day <= rangeTo),
+  );
+  const applied = new Map();
+  for (const d of valid)
+    for (const a of d.allocations)
+      applied.set(a.invoice, (applied.get(a.invoice) || 0) + a.amount);
+  const open = (kind, party) =>
+    sum(
+      valid.filter(
+        (d) => d.kind === kind && (!party || S.p[d.party]?.kind === party),
+      ),
+      (d) => d.total - (applied.get(d.id) || 0),
+    );
+  const targets = [
+    ["1100", open("sale")],
+    ["2000", -open("purchase")],
+    ["1400", open("advance", "supplier")],
+    ["2400", -open("advance", "customer")],
+    [
+      "1200",
+      sum(
+        S.docs.filter((d) => d.day <= rangeTo),
+        (d) => sum(d.moves, (m) => m.value),
+      ),
+    ],
+    ["3300", 0],
+  ];
+  const bank = rows.filter((e) => e.code === "1010");
+  const uncleared = bank.filter((e) => !e.cleared || e.cleared > rangeTo);
+  const total = sum(bank, (e) => e.amount),
+    pending = sum(uncleared, (e) => e.amount);
+  return (
+    table(
+      ["Account", "Ledger (Dr +)", "Expected (Dr +)", "Difference", "Status"],
+      targets.map(([code, value]) => {
+        const actual = sum(
+          rows.filter((e) => e.code === code),
+          (e) => e.amount,
+        );
+        return [
+          "ledger:" + code,
+          accountName(code),
+          money(actual),
+          money(value),
+          money(actual - value),
+          actual === value ? badge("Balanced") : badge("Review", "red"),
+        ];
+      }),
+    ) +
+    `<div class="bar"><b>Bank reconciliation</b> Book ${fmt(total)} · Uncleared ${fmt(pending)} · Cleared ${fmt(total - pending)}</div>` +
+    table(
+      ["Outstanding since", "Voucher", "Description", "Amount"],
+      uncleared.map((e) => [
+        "doc:" + e.doc.id,
+        e.doc.day,
+        e.doc.number,
+        esc(partyName(e.doc)),
+        money(e.amount),
+      ]),
+    )
+  );
+}
+function payRows() {
+  return $$("#salaryList tr[data-employee]")
+    .filter((r) => r.querySelector("input").checked)
+    .map((r) => ({
+      employee: r.dataset.employee,
+      amount: r.querySelector(".gross").value,
+      tds: r.querySelector(".tds").value,
+    }));
+}
+function salaryTotal() {
+  const selected = payRows();
+  const total = sum(
+    selected,
+    (r) => Math.round(r.amount * 100) - Math.round(r.tds * 100),
+  );
+  $("#payTotal").textContent =
+    selected.length + " selected · Net payment NPR " + fmt(total);
+}
+function salaryList() {
+  const paid = new Set(
+    S.docs
+      .filter(
+        (d) =>
+          d.kind === "payroll" &&
+          !d.reversed &&
+          d.data.period === $("[name=period]").value,
+      )
+      .map((d) => d.data.employee),
+  );
+  const rows = S.staff.filter((e) => !paid.has(e.id));
+  $("#salaryList").innerHTML = rows.length
+    ? `<div class="scroll"><table><thead><tr><th>Include</th><th>Unpaid employees</th><th>Gross (NPR)</th><th>TDS (NPR)</th></tr></thead><tbody>${rows.map((e) => `<tr data-employee="${e.id}"><td><input type="checkbox" aria-label="Include ${esc(e.name)}"></td><td>${esc(e.name)} · ${esc(e.code)}</td><td><input class="gross" type="number" min="0.01" step="0.01" aria-label="Gross salary" value="${e.salary / 100}"></td><td><input class="tds" type="number" aria-label="Withholding" min="0" step="0.01" value="0"></td></tr>`).join("")}</tbody></table></div>`
+    : "<p>No outstanding salaries for this month.</p>";
+  salaryTotal();
+}
+document.addEventListener("input", (e) => {
+  if (e.target.form?.dataset.type !== "pay_run") return;
+  if (e.target.name === "period") salaryList();
+  else salaryTotal();
+});
+const financeTitles = {
+  pay_run: "Run monthly payroll",
+  funds: "Funds transfer",
+  tax_payment: "Record tax settlement",
+  journal_policy: "Manual journal policy",
+  journal_review: "Review journal",
+  schedule: "New monthly schedule",
+  installment: "Post installment",
+  stop_schedule: "Stop schedule",
+  credit_limit: "Customer credit limit",
+};
+Object.assign(kinds, {
+  funds: "Funds transfer",
+  year_end: "Fiscal close",
+  tax_payment: "Tax settlement",
+});
+Object.assign(glyphs, {
+  funds: "arrow-left-right",
+  year_end: "lock",
+  tax_payment: "receipt",
+});
+const glBalance = (code) =>
+  sum(
+    S.entries.filter((e) => e.code === code),
+    (e) => e.amount,
+  );
+const accountName = (code) =>
+  esc(S.accounts.find((a) => a.code === code)?.name);
+const customerLimit = (p) =>
+  p.credit_limit == null ? "Unlimited" : money(p.credit_limit);
+
+function financeView() {
+  const tabs = [
+    "Treasury",
+    "Journals",
+    "Schedules",
+    "Credit limits",
+    "Opening balances",
+    "Closing",
+  ];
+  if (!tabs.includes(tab)) tab = tabs[0];
+  const owner = ownerOnly();
+  const due = S.schedules.filter(
+    (s) => !s.stopped && s.due && s.due <= S.today,
+  );
+  const pending = S.reviews.filter((j) => j.status === "Pending");
+  const tile = (title, value, desc, dest, i) =>
+    `<button type="button" data-go="${dest}" class="financeTile"><span>${icon(i)}${title}</span><strong>${value}</strong><small>${desc}</small></button>`;
+  const cards = `<section class="financeTiles">
+  ${tile("Available funds", fmt(glBalance("1000") + glBalance("1010")), "Cash and bank · NPR", "banking", "wallet")}
+  ${tile("Loan balance", fmt(-glBalance("2300")), "Principal · NPR", "ledger:2300", "landmark")}
+  ${tile("Due schedules", due.length, "Awaiting posting", "tab:Schedules", "calendar-days")}
+  ${tile("Book lock", S.company.lock ? pretty(S.company.lock) : "Open", S.company.lock ? "Locked through this date" : "No periods locked", "tab:Closing", "lock")}
+  </section>`;
+  let body = "",
+    actions = "",
+    intro = "";
+  if (tab === "Treasury") {
+    intro =
+      "Record cash deposits, withdrawals, capital, loan activity and local tax payments.";
+    actions =
+      actionBtn("Tax settlement", "tax_payment") +
+      create("funds", "Transfer funds");
+    const liquid = S.entries.filter((e) => ["1000", "1010"].includes(e.code));
+    body =
+      '<div class="treasury">' +
+      table(
+        ["Date", "Voucher", "Description", "Account", "Net change (NPR)"],
+        liquid
+          .slice(0, 40)
+          .map((e) => [
+            "doc:" + e.doc.id,
+            pretty(e.doc.day),
+            e.doc.number,
+            esc(partyName(e.doc)),
+            accountName(e.code),
+            money(e.amount),
+          ]),
+      ) +
+      '</div><div class="bar">Latest 40 cash and bank entries · ' +
+      button("Full register", "banking", "", "link") +
+      "</div>";
+  } else if (tab === "Journals") {
+    intro = S.reviewJournals
+      ? "A second user must approve each manual journal."
+      : "Manual journals post immediately. Owners can require independent review.";
+    actions =
+      (owner ? button("Review policy", "new:journal_policy", "settings") : "") +
+      create("journal", "New journal");
+    body = S.write
+      ? table(
+          [
+            "Date",
+            "Prepared by",
+            "Description",
+            "Amount",
+            "Decision",
+            "Reviewer",
+            "",
+          ],
+          S.reviews.map((j) => [
+            "",
+            j.day,
+            esc(j.author__username),
+            esc(j.payload.memo),
+            money(j.total),
+            badge(
+              j.status,
+              j.status === "Pending"
+                ? "amber"
+                : j.status === "Rejected"
+                  ? "red"
+                  : "",
+            ),
+            esc(j.reviewer__username || "—"),
+            j.voucher_id
+              ? button("Voucher", "doc:" + j.voucher_id, "", "link")
+              : writeBtn(
+                  j.status === "Pending" && j.author__username !== S.username
+                    ? "Review"
+                    : "View",
+                  "journal_review:" + j.id,
+                ),
+          ]),
+        )
+      : "";
+    body +=
+      `<div class="bar"><b>Posted journals</b></div>` +
+      documents(S.docs.filter((d) => d.kind === "journal"));
+  } else if (tab === "Schedules") {
+    intro =
+      "Spread prepaid costs or deferred revenue over months. Owners post each installment when due.";
+    actions = owner ? create("schedule", "New schedule") : "";
+    body = table(
+      [
+        "Description",
+        "Debit → Credit",
+        "Posted",
+        "Unposted",
+        "Next date",
+        "Next amount",
+        "",
+      ],
+      S.schedules.map((s) => [
+        "",
+        esc(s.memo),
+        s.debit + " → " + s.credit,
+        s.posted + " / " + s.months,
+        money(s.remaining),
+        s.stopped
+          ? badge("Stopped", "muted")
+          : !s.due
+            ? badge("Complete")
+            : badge(s.due, s.due <= S.today ? "amber" : "blue"),
+        !s.stopped && s.due ? money(s.amount) : "—",
+        owner && !s.stopped && s.due
+          ? (s.due <= S.today ? writeBtn("Post", "installment:" + s.id) : "") +
+            writeBtn("Stop", "stop_schedule:" + s.id)
+          : "",
+      ]),
+    );
+    body +=
+      `<div class="bar"><b>Installment history</b></div>` +
+      documents(S.docs.filter((d) => d.data.schedule));
+  } else if (tab === "Credit limits") {
+    intro =
+      "Limits apply to new credit invoices including VAT. A zero limit stops credit sales.";
+    actions = create("party", "Add customer");
+    body = table(
+      ["Customer", "Outstanding", "Credit limit", "Available", "Statement", ""],
+      S.parties
+        .filter((p) => p.kind === "customer")
+        .map((p) => {
+          const balance = openBalance(p);
+          return [
+            "",
+            esc(p.name),
+            money(balance),
+            customerLimit(p),
+            p.credit_limit == null ? "—" : money(p.credit_limit - balance),
+            button("Statement", "statementFor:" + p.id, "", "link"),
+            owner ? writeBtn("Edit limit", "credit_limit:" + p.id) : "",
+          ];
+        }),
+    );
+  } else if (tab === "Opening balances") {
+    intro =
+      "Enter outstanding invoices and opening stock first. Balance account 3300 against the remaining opening journal.";
+    actions = owner
+      ? button("Invoice or bill", "new:opening") +
+        button("Stock", "new:count:opening") +
+        button("Load opening journal", "openingCsv", "upload", "primary")
+      : "";
+    const codes = [
+      "1000",
+      "1010",
+      "1100",
+      "1200",
+      "2000",
+      "3000",
+      "3100",
+      "3300",
+    ];
+    body =
+      `<div class="bar">Current ledger balances · NPR · ${glBalance("3300") ? badge("Offset needs review", "amber") : badge("Offset cleared")}</div>` +
+      table(
+        ["Code", "Account", "Debit", "Credit"],
+        codes.map((code) => [
+          "ledger:" + code,
+          code,
+          accountName(code),
+          ...drcr(glBalance(code)),
+        ]),
+      ) +
+      '<div class="bar">Opening entries and offsets</div>' +
+      documents(
+        S.docs.filter(
+          (d) =>
+            d.data.opening ||
+            d.entries.some((e) => S.a[e.account].code === "3300") ||
+            d.memo.startsWith("Opening balances"),
+        ),
+      );
+  } else {
+    intro =
+      "Resolve open items and verify reports. A fiscal close transfers unclosed earnings to equity and locks the period permanently.";
+    actions =
+      button("Snapshots", "closings", "history") +
+      (owner
+        ? button("Lock period", "new:lock") +
+          button("Review fiscal close", "fiscal", "lock", "primary")
+        : "");
+    const checks = [
+      ["Opening balance offset", fmt(glBalance("3300")), "ledger:3300"],
+      [
+        "Unmatched bank lines",
+        S.statements.filter((l) => !l.entry_id).length,
+        "opsTab:Bank matches",
+      ],
+      [
+        "Open registers",
+        S.shifts.filter((s) => !s.ended).length,
+        "opsTab:Registers",
+      ],
+      [
+        "Pending journals",
+        S.write ? pending.length : "Restricted",
+        "tab:Journals",
+      ],
+      ["Due installments", due.length, "tab:Schedules"],
+      ["Input VAT", fmt(glBalance("1300")), "ledger:1300"],
+      ["Output VAT", fmt(-glBalance("2100")), "ledger:2100"],
+      ["TDS payable", fmt(-glBalance("2200")), "ledger:2200"],
+      ["Retained earnings", fmt(-glBalance("3100")), "ledger:3100"],
+    ];
+    body = table(
+      ["Review area", "Today · count or NPR", ""],
+      checks.map(([label, value, dest]) => [
+        dest,
+        label,
+        value,
+        icon("chevron-right"),
+      ]),
+    );
+    body += documents(S.docs.filter((d) => d.kind === "year_end"));
+  }
+  return (
+    heading(
+      "Finance desk",
+      esc(S.company.name) + " · " + pretty(S.today),
+      button("Reports", "reports", "chart-column") +
+        button("Refresh", "refreshFinance", "refresh-cw"),
+    ) +
+    cards +
+    `<article class="sheet"><div class="tools"><div class="tabs">${tabs.map((t) => button(t + (t === "Journals" && pending.length ? " (" + pending.length + ")" : ""), "tab:" + t, "", tab === t ? "selected" : "")).join("")}</div>${button("CSV", "csv", "download", "bare")}</div><div class="bar financeIntro"><span>${intro}</span><div class="actions">${actions}</div></div>${body}</article>`
+  );
+}
+
+function financeDialog(kind, body, submit, wide = false) {
+  show(
+    financeTitles[kind] || "Fiscal year close",
+    `<form data-type="${kind}"><div class="fields">${body}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
+    wide,
+  );
+}
+function financeForm(kind, id) {
+  if (kind === "pay_run") {
+    const fields =
+      input("period", "Salary month (AD)", S.today.slice(0, 7), "month") +
+      todayField() +
+      cashField() +
+      '<p>Enter gross salary and manually verified withholding. Each selected employee receives a separate voucher.</p><div class="full" id="salaryList"></div><div class="full" id="payTotal"></div>';
+    financeDialog(kind, fields, "Post selected payments", true);
+    salaryList();
+    return;
+  }
+  let body = "",
+    submit = "Save";
+  const note = (text) => `<p class="full">${text}</p>`;
+  if (kind === "journal_policy") {
+    body =
+      note(
+        "Separate the preparer and reviewer for manual journal entries. Owner-managed schedules, transaction vouchers and fiscal closes follow their own controls.",
+      ) +
+      select(
+        "review",
+        "Require second reviewer",
+        yn,
+        S.reviewJournals ? "yes" : "no",
+        "",
+      );
+  } else if (kind === "journal_review") {
+    const j = S.reviews.find((x) => x.id == id);
+    const summary =
+      note(
+        esc(j.payload.memo) + " · " + j.day + " · " + esc(j.author__username),
+      ) +
+      (j.payload.project
+        ? note(
+            "Project · " +
+              esc(S.projects.find((p) => p.id === j.payload.project)?.name),
+          )
+        : "") +
+      `<div class="full">${table(
+        ["Account", "Debit", "Credit"],
+        j.payload.lines.map((l) => [
+          "",
+          l.account + " · " + accountName(l.account),
+          money(Math.round(l.debit * 100)),
+          money(Math.round(l.credit * 100)),
+        ]),
+      )}</div>`;
+    if (j.status !== "Pending" || j.author__username === S.username)
+      return show(
+        "Journal #" + id,
+        summary + note(esc(j.reason || j.status)),
+        true,
+      );
+    body =
+      hidden("id", id) +
+      summary +
+      select("decision", "Decision", [
+        ["Approved", "Approve and post"],
+        ["Rejected", "Reject"],
+      ]) +
+      input("reason", "Reason if rejected", "", "text", "maxlength=250", true);
+    submit = "Confirm decision";
+  } else if (kind === "credit_limit") {
+    const p = S.p[id];
+    body =
+      hidden("party", id) +
+      note(esc(p.name) + " · Outstanding NPR " + fmt(openBalance(p))) +
+      input(
+        "limit",
+        "Limit in NPR (blank for unlimited)",
+        p.credit_limit == null ? "" : p.credit_limit / 100,
+        "number",
+        "",
+        true,
+      );
+  } else if (kind === "schedule") {
+    body =
+      note(
+        "Enter the full amount across all months. For prepaid rent, debit Rent and credit your prepaid asset account. For deferred sales, debit your deferral liability and credit income. Record the original payment separately.",
+      ) +
+      input("start", "First posting date", S.today, "date") +
+      input("months", "Monthly installments", 12, "number", "max=120") +
+      select("debit", "Debit", accounts()) +
+      select("credit", "Credit", accounts()) +
+      amountField("total", "Total for entire schedule (NPR)") +
+      input("memo", "Description", "", "text", "maxlength=250");
+    submit = "Create schedule";
+  } else if (["installment", "stop_schedule"].includes(kind)) {
+    const s = S.schedules.find((s) => s.id == id);
+    body =
+      hidden("id", s.id) +
+      hidden("due", s.due) +
+      note(esc(s.memo) + " · " + s.due + " · NPR " + fmt(s.amount)) +
+      note(
+        "Debit " + accountName(s.debit) + " · Credit " + accountName(s.credit),
+      );
+    if (kind === "stop_schedule")
+      body +=
+        note(
+          "Permanently stop future installments. Existing postings remain in the ledger.",
+        ) + input("reason", "Reason");
+    submit = financeTitles[kind];
+  } else if (kind === "funds") {
+    body =
+      select(
+        "purpose",
+        "Transaction",
+        [
+          ["Deposit", "Deposit cash into bank"],
+          ["Withdrawal", "Withdraw bank funds to cash"],
+          ["Borrow", "Receive loan"],
+          ["Repay", "Repay loan"],
+          ["Capital", "Owner investment"],
+          ["Drawings", "Owner withdrawal"],
+        ],
+        "Deposit",
+        "",
+      ) +
+      todayField() +
+      amountField("amount", "Amount / principal (NPR)") +
+      cashField() +
+      amountField("interest", "Additional loan interest (NPR)") +
+      select(
+        "account",
+        "Interest expense account",
+        accounts("Expense"),
+        "5900",
+      ) +
+      memoField(false);
+    submit = "Post transfer";
+  } else if (kind === "tax_payment") {
+    body =
+      note(
+        "Today · Input VAT " +
+          fmt(glBalance("1300")) +
+          " · Output VAT " +
+          fmt(-glBalance("2100")) +
+          " · TDS payable " +
+          fmt(-glBalance("2200")) +
+          ". This entry only records a settlement in your books.",
+      ) +
+      select(
+        "purpose",
+        "Tax",
+        [
+          ["VAT", "VAT"],
+          ["TDS", "TDS payable"],
+        ],
+        "VAT",
+        "",
+      ) +
+      todayField() +
+      cashField() +
+      input("offset", "Input VAT applied (NPR)", 0, "number") +
+      amountField("amount", "Payment excluding offset (NPR)") +
+      memoField(false);
+    submit = "Record settlement";
+  }
+  financeDialog(
+    kind,
+    body,
+    submit,
+    ["journal_review", "schedule", "funds"].includes(kind),
+  );
+  financeFields();
+}
+function financeFields() {
+  const f = modal.querySelector("form");
+  if (!f || !["funds", "tax_payment"].includes(f.dataset.type)) return;
+  const purpose = f.elements.purpose.value;
+  for (const name of ["interest", "account", "cash", "offset"]) {
+    const field = f.elements[name];
+    if (!field) continue;
+    const hide =
+      name === "cash"
+        ? ["Deposit", "Withdrawal"].includes(purpose)
+        : name === "offset"
+          ? purpose !== "VAT"
+          : purpose !== "Repay";
+    field.disabled = hide;
+    field.closest("label").classList.toggle("financeHidden", hide);
+  }
+}
+document.addEventListener("change", (e) => {
+  if (e.target.name === "purpose") financeFields();
+});
+async function previewFiscalClose() {
+  try {
+    const p = await api({ action: "closing_preview" });
+    const body =
+      hidden("token_id", p.token) +
+      `<p class="full">Review all unclosed results through <b>${p.day}</b>. Net earnings NPR ${fmt(p.net)}. This permanently locks the books through that date, including any prior unclosed years.</p><div class="full">${table(
+        ["Proposed transfer", "Debit", "Credit"],
+        p.rows.map(([code, name, v]) => [
+          "",
+          code + " · " + esc(name),
+          ...drcr(v),
+        ]),
+      )}</div>` +
+      input("confirm", "Enter " + p.day + " to confirm");
+    financeDialog("fiscal_close", body, "Post and lock permanently", true);
+  } catch (err) {
+    show("Fiscal year close", "<p>" + esc(err.message) + "</p>");
+  }
+}
+
+function partyStatement(rows) {
+  const parties = S.parties;
+  if (!parties.length)
+    return '<div class="bar">Add a customer or supplier first.</div>';
+  if (!S.p[partyFilter]) partyFilter = String(parties[0].id);
+  const p = S.p[partyFilter],
+    buyer = p.kind === "customer";
+  const codes = buyer ? ["1100", "2400"] : ["2000", "1400"];
+  const list = rows
+    .filter((e) => e.doc.party === p.id && codes.includes(e.code))
+    .reverse();
+  let balance = sum(
+    list.filter((e) => e.doc.day < rangeFrom),
+    (e) => e.amount,
+  );
+  const net = () => money(buyer ? balance : -balance);
+  return (
+    `<div class="bar">${choose("partyFilter", Object.fromEntries(parties.map((p) => [p.id, p.name])), partyFilter)} ${esc(p.kind)} · ${esc(p.pan)} · Advances included</div>` +
+    table(
+      [
+        "Date",
+        "Voucher",
+        "Account",
+        "Debit",
+        "Credit",
+        buyer ? "Net due from customer" : "Net due to supplier",
+      ],
+      [
+        ["", rangeFrom, "Opening", "", "", "", net()],
+        ...list
+          .filter((e) => e.doc.day >= rangeFrom)
+          .map((e) => {
+            balance += e.amount;
+            return [
+              "doc:" + e.doc.id,
+              e.doc.day,
+              e.doc.number,
+              esc(S.a[e.account].name),
+              ...drcr(e.amount),
+              net(),
+            ];
+          }),
+        ["", rangeTo, "Closing", "", "", "", net()],
+      ],
+    )
+  );
+}
+function agingBands(docs, applied) {
+  const groups = new Map();
+  for (const d of docs) {
+    if (!["sale", "purchase"].includes(d.kind)) continue;
+    const balance = d.total - (applied.get(d.id) || 0);
+    if (!balance) continue;
+    const days = (date(rangeTo) - date(d.due)) / 86400000;
+    const bands = groups.get(d.party) || [0, 0, 0, 0, 0, 0];
+    bands[
+      days <= 0 ? 0 : days <= 30 ? 1 : days <= 60 ? 2 : days <= 90 ? 3 : 4
+    ] += balance;
+    bands[5] += balance;
+    groups.set(d.party, bands);
+  }
+  return ["customer", "supplier"]
+    .map((type) => {
+      const list = [...groups].filter(([id]) => S.p[id].kind === type);
+      return table(
+        [
+          type === "customer" ? "Receivables" : "Payables",
+          "Current",
+          "1–30 days",
+          "31–60",
+          "61–90",
+          "90+",
+          "Total",
+        ],
+        [
+          ...list.map(([id, bands]) => [
+            "statementFor:" + id,
+            esc(S.p[id].name),
+            ...bands.map((v) => money(v)),
+          ]),
+          [
+            "",
+            "Total",
+            ...Array.from({ length: 6 }, (_, i) =>
+              money(sum(list, (r) => r[1][i])),
+            ),
+          ],
+        ],
+      );
+    })
+    .join("");
+}
+function movementReport(rows) {
+  const groups = new Map();
+  for (const e of rows) {
+    const v = groups.get(e.code) || [0, 0, 0];
+    v[e.doc.day < rangeFrom ? 0 : e.amount > 0 ? 1 : 2] += e.amount;
+    groups.set(e.code, v);
+  }
+  const totals = [0, 0, 0, 0];
+  const list = S.accounts
+    .filter((a) => groups.has(a.code))
+    .map((a) => {
+      const [open, dr, cr] = groups.get(a.code);
+      const amounts = [open, dr, -cr, open + dr + cr];
+      amounts.forEach((v, i) => (totals[i] += v));
+      return [
+        "ledger:" + a.code,
+        a.code,
+        esc(a.name),
+        ...amounts.map((v) => money(v)),
+      ];
+    });
+  return table(
+    ["Code", "Account", "Opening (Dr +)", "Debit", "Credit", "Closing (Dr +)"],
+    [...list, ["", "", "Total", ...totals.map((v) => money(v))]],
+  );
+}
+function monthlyReport(rows) {
+  const months = new Map();
+  for (const e of rows) {
+    if (e.doc.kind === "year_end" || !["Expense", "Income"].includes(e.kind))
+      continue;
+    const key = e.doc.day.slice(0, 7),
+      v = months.get(key) || [0, 0, 0];
+    if (e.kind === "Income") v[0] -= e.amount;
+    else v[e.code === "5000" ? 1 : 2] += e.amount;
+    months.set(key, v);
+  }
+  const result = (label, [income, cost, expense]) => [
+    "",
+    label,
+    ...[income, cost, income - cost, expense, income - cost - expense].map(
+      (v) => money(v),
+    ),
+  ];
+  return table(
+    [
+      "Month (AD)",
+      "Income",
+      "COGS",
+      "After COGS",
+      "Other expenses",
+      "Net result",
+    ],
+    [
+      ...[...months].reverse().map(([k, v]) => result(k, v)),
+      result(
+        "Period total",
+        [0, 1, 2].map((i) => sum([...months.values()], (r) => r[i])),
+      ),
+    ],
+  );
+}

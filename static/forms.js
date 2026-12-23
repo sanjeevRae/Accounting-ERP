@@ -87,6 +87,7 @@ function auth(mode = "login") {
  </form>${company ? button("Sign out", "logout", "", "link") : S.registration === false ? "" : button(register ? "Already registered? Sign in" : "Create an account", "auth:" + (register ? "login" : "register"), "", "link")}</article></div>`;
 }
 function form(kind, id) {
+  if (Object.hasOwn(financeTitles, kind)) return financeForm(kind, id);
   if (Object.hasOwn(extraTitles, kind)) return operationForm(kind, id);
   const original = S.d[id];
   const titles = {
@@ -111,6 +112,7 @@ function form(kind, id) {
           ([k]) =>
             ![
               "reversal",
+              "year_end",
               "depreciation",
               "apply",
               "disposal",
@@ -178,6 +180,8 @@ function form(kind, id) {
         'inputmode="decimal"',
       );
       if (supplier) body += input("reference", "Supplier bill no.");
+      body +=
+        '<label class="full">Scan or enter SKU and press Enter<input id="scanSku" maxlength="40" autocomplete="off" placeholder="Item SKU"></label>';
       if (original) body += hidden("source", id);
       body +=
         '<div class="full"><div id="lines"></div>' +
@@ -200,6 +204,7 @@ function form(kind, id) {
         '<div class="full" id="lines"></div><div class="full summary"></div>' +
         memoField(true);
   } else if (kind === "journal") {
+    if (S.reviewJournals) submit = "Submit for review";
     body =
       todayField() +
       memoField(false) +
@@ -257,7 +262,15 @@ function form(kind, id) {
     body =
       hidden("original", id) +
       `<p class="full">Reverse ${original.number} for NPR ${fmt(original.total)} with an offsetting entry. The original stays in your books.</p>` +
-      todayField() +
+      (original.data.schedule
+        ? input(
+            "day",
+            "Original installment date",
+            original.day,
+            "date",
+            "readonly",
+          )
+        : todayField()) +
       input("memo", "Reason");
     submit = "Post reversal";
   } else if (kind === "account") {
@@ -405,6 +418,36 @@ function rows() {
     ),
   );
 }
+document.addEventListener("keydown", (e) => {
+  if (e.target.id !== "scanSku" || e.key !== "Enter") return;
+  e.preventDefault();
+  const field = e.target,
+    sku = field.value.trim().toUpperCase();
+  const item = S.items.find((p) => p.sku === sku);
+  const err = field.form.querySelector(".error");
+  field.select();
+  if (!item) {
+    err.textContent = "Unknown SKU. Check the item code.";
+    return;
+  }
+  const products = $$("#lines [name=product]");
+  const match = products.find((el) => el.value == item.id);
+  if (match) {
+    const qty = match.closest(".line").querySelector("[name=qty]");
+    qty.value = (Math.round(Number(qty.value) * 1000) + 1000) / 1000;
+    qty.dispatchEvent(new Event("input", { bubbles: true }));
+  } else {
+    let blank = products.find((el) => !el.value);
+    if (!blank) {
+      addLine();
+      blank = $$("#lines [name=product]").at(-1);
+    }
+    blank.value = item.id;
+    blank.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  err.textContent = "";
+  field.value = "";
+});
 function calculate() {
   const box = $(".summary");
   if (!box) return;
@@ -475,6 +518,14 @@ document.addEventListener("submit", async (e) => {
   const action = form.dataset.type;
   checkpoints.capture();
   const data = Object.fromEntries(new FormData(form));
+  if (action === "pay_run") data.employees = payRows();
+  if (action === "fulfill") {
+    data.deliver = {};
+    for (const el of $$("[data-delivery]")) {
+      data.deliver[el.dataset.delivery] = el.value;
+      delete data[el.name];
+    }
+  }
   if (["purchase", "sale", "quote", "pos"].includes(action))
     data.expected_vat = S.company.vat;
   if (action === "clear") data.expected_cleared = !data.day;
@@ -510,7 +561,16 @@ document.addEventListener("submit", async (e) => {
     modal.close();
     modal.replaceChildren();
     if (result.doc) detail(result.doc);
-    else toast("Saved successfully");
+    else if (result.payments)
+      show(
+        "Salary payments",
+        documents(result.payments.map((id) => S.d[id])),
+        true,
+      );
+    else
+      toast(
+        result.pending ? "Journal submitted for review" : "Saved successfully",
+      );
   } catch (err) {
     error.textContent = err.message;
     submit.disabled = false;

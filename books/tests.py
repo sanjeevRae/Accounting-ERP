@@ -12,6 +12,228 @@ from .models import Document, Entry, Event, Membership, Movement
 
 
 class PostingTests(TestCase):
+    def test_fiscal_loss_and_next_year(self):
+        from .finance import closing_preview
+
+        self.do("expense", account="5300", amount=125, memo="Rent", day="2023-08-30")
+        self.do(
+            "sale",
+            party=self.customer,
+            day="2024-08-30",
+            lines=[dict(product=self.service, qty=1, price=150)],
+        )
+        for expected in (-12500, 15000):
+            self.c.refresh_from_db()
+            preview = closing_preview(self.c)
+            self.assertEqual(preview["net"], expected)
+            self.do("fiscal_close", token_id=preview["token"], confirm=preview["day"])
+        self.assertEqual(self.balance("3100"), -2500)
+        self.reconcile()
+
+    def test_schedule_and_closing_privileges(self):
+        user = User.objects.create_user("auditor")
+        self.do("member", username=user.username, role="Viewer")
+        self.client.force_login(user)
+        data = dict(action="closing_preview", cid=self.c.pk)
+        response = self.client.post("/api/", data, content_type="application/json")
+        self.assertEqual(response.status_code, 400)
+        for action in ("credit_limit", "schedule", "fiscal_close", "journal_policy", "pay_run"):
+            with self.assertRaisesRegex(ValueError, "Read-only"):
+                execute(user, self.c.pk, {"action": action, "key": str(uuid4())})
+        with self.assertRaisesRegex(ValueError, "control"):
+            self.do(
+                "schedule",
+                start=self.day,
+                months=2,
+                total=500,
+                memo="Invalid",
+                debit="1100",
+                credit="4000",
+            )
+        self.assertFalse(self.c.schedule_set.exists())
+
+    def test_salary_batch_rolls_back_and_retries(self):
+        for code in ("A", "B"):
+            self.do("employee", code=code, department="Front", name=code, salary=25000)
+        rows = [dict(employee=e.pk, amount=25000, tds=250) for e in self.c.employee_set.all()]
+        run = dict(period=self.day[:7], cash="1010", key=str(uuid4()))
+        with self.assertRaises(ValueError):
+            self.do("pay_run", employees=[rows[0], rows[0]], **run)
+        self.assertEqual(self.balance("5200"), 0)
+        result = self.do("pay_run", employees=rows, **run)
+        self.assertEqual(self.do("pay_run", employees=rows, **run), result)
+        self.assertEqual(self.balance("5200"), 5000000)
+        self.assertEqual(self.balance("2200"), -50000)
+        self.assertEqual(self.balance("1010"), -4950000)
+        self.reconcile()
+
+    def test_split_fulfillment_and_reopen(self):
+        reviewer = User.objects.create_user("reviewer")
+        self.do("member", username="reviewer", role="Accountant")
+        order = self.do(
+            "order", party=self.supplier, lines=[dict(product=self.item, qty=3, price="1.04")]
+        )["id"]
+        execute(
+            reviewer,
+            self.c.pk,
+            dict(key=str(uuid4()), action="review", id=order, status="Approved"),
+        )
+        first = self.do("fulfill", id=order, deliver={str(self.item): 1}, reference="one")
+        self.assertEqual(self.c.order_set.get().status, "Partial")
+        with self.assertRaises(ValueError):
+            self.do("fulfill", id=order, deliver={str(self.item): 3}, reference="two")
+        second = self.do("fulfill", id=order, reference="two")
+        self.assertEqual(first.total + second.total, self.c.order_set.get().details["total"])
+        with self.assertRaises(ValueError):
+            self.reverse(first)
+        self.reverse(second)
+        self.assertEqual(self.c.order_set.get().status, "Partial")
+        self.do("fulfill", id=order, reference="three")
+        self.assertEqual(self.c.order_set.get().status, "Fulfilled")
+        self.reconcile()
+
+    def test_finance_vouchers_and_credit(self):
+        self.do("funds", purpose="Capital", amount=500, memo="Capital")
+        self.do("funds", purpose="Withdrawal", amount=50, memo="Till")
+        self.do("funds", purpose="Deposit", amount=20, memo="Deposit")
+        loan = self.do("funds", purpose="Borrow", amount=100, memo="Loan")
+        self.do("funds", purpose="Repay", amount=30, interest=5, account="5900", memo="Servicing")
+        self.assertEqual(self.balance("1000"), 3000)
+        self.assertEqual(self.balance("1010"), 53500)
+        self.assertEqual(self.balance("2300"), -7000)
+        with self.assertRaisesRegex(ValueError, "loan repayments"):
+            self.reverse(loan)
+        with self.assertRaises(ValueError):
+            self.do("funds", purpose="Repay", amount=71, memo="Overpay")
+        self.do("credit_limit", party=self.customer, limit="113")
+        self.buy()
+        first = self.sale()
+        with self.assertRaisesRegex(ValueError, "Credit limit"):
+            self.sale()
+        self.do("receipt", party=self.customer, lines=[dict(invoice=first.id, amount=113)])
+        self.sale()
+        self.reconcile()
+
+    def test_tax_settlement_reversal(self):
+        self.buy(q=1)
+        self.sale()
+        with self.assertRaises(ValueError):
+            self.do("tax_payment", purpose="VAT", offset=6, amount=7, memo="VAT")
+        d = self.do("tax_payment", purpose="VAT", offset="5.20", amount="7.80", memo="VAT")
+        self.assertEqual(self.balance("2100"), 0)
+        self.assertEqual(self.balance("1300"), 0)
+        self.reconcile()
+        self.reverse(d)
+        self.assertEqual(self.balance("1300"), 520)
+        self.do("expense", amount=100, tds=10, memo="Rent", account="5300")
+        self.do("tax_payment", purpose="TDS", amount=10, memo="Withholding")
+        self.assertEqual(self.balance("2200"), 0)
+        self.reconcile()
+
+    def test_journal_review_separation(self):
+        other = User.objects.create_user("reviewer")
+        self.do("member", username=other.username, role="Accountant")
+        self.do("journal_policy", review="yes")
+        lines = [dict(account="1010", debit=30), dict(account="3000", credit=30)]
+        request = self.do("journal", memo="Capital", lines=lines)["pending"]
+        self.assertFalse(self.c.document_set.exists())
+        with self.assertRaisesRegex(ValueError, "different reviewer"):
+            self.do("journal_review", decision="Approved", id=request)
+        with self.assertRaisesRegex(ValueError, "pending journals"):
+            self.do("lock")
+        decision = dict(
+            action="journal_review", key=str(uuid4()), decision="Approved", id=request, lines=[]
+        )
+        result = execute(other, self.c.pk, decision)
+        self.assertEqual(execute(other, self.c.pk, decision), result)
+        with self.assertRaises(ValueError):
+            execute(other, self.c.pk, {**decision, "key": str(uuid4())})
+        self.assertEqual(self.balance("1010"), 3000)
+        with self.assertRaises(ValueError):
+            execute(other, self.c.pk, dict(action="schedule", key=str(uuid4())))
+        rejected = self.do("journal", memo="Wrong", lines=lines)["pending"]
+        execute(
+            other,
+            self.c.pk,
+            {
+                **decision,
+                "id": rejected,
+                "key": str(uuid4()),
+                "decision": "Rejected",
+                "reason": "Duplicate",
+            },
+        )
+        self.assertEqual(self.c.document_set.count(), 1)
+        self.reconcile()
+
+    def test_schedule_rounding_month_end_and_retry(self):
+        self.do(
+            "schedule",
+            start="2024-01-31",
+            months=3,
+            total=10,
+            debit="5300",
+            credit="1010",
+            memo="Rent",
+        )
+        s = self.c.schedule_set.get()
+        with self.assertRaisesRegex(ValueError, "overdue schedules"):
+            self.do("lock")
+        first = self.do("installment", id=s.id, due="2024-01-31")
+        with self.assertRaisesRegex(ValueError, "Schedule changed"):
+            self.do("installment", id=s.id, due="2024-01-31")
+        second = self.do("installment", id=s.id, due="2024-02-29")
+        with self.assertRaises(ValueError):
+            self.do("reversal", original=first.pk, day="2024-01-31", memo="Wrong order")
+        self.do("reversal", original=second.pk, day="2024-02-29", memo="Correction")
+        self.do("installment", id=s.id, due="2024-02-29")
+        self.do("installment", id=s.id, due="2024-03-31")
+        self.assertEqual(self.balance("5300"), 1000)
+        self.assertIsNone(self.c.schedule_set.get().due)
+        self.reconcile()
+
+    def test_fiscal_close_preserves_operating_result(self):
+        from .finance import closing_preview
+        from .reports import portfolio
+
+        day = "2024-01-01"
+        self.do(
+            "sale",
+            party=self.customer,
+            day=day,
+            lines=[dict(product=self.service, qty=1, price=75)],
+        )
+        stale = closing_preview(self.c)
+        self.do("expense", account="5300", memo="Rent", amount=20, day=day)
+        preview = closing_preview(self.c)
+        self.assertEqual(preview["net"], 5500)
+        with self.assertRaises(ValueError):
+            self.do("fiscal_close", confirm=preview["day"], token_id=stale["token"])
+        close = self.do("fiscal_close", confirm=preview["day"], token_id=preview["token"])
+        self.assertEqual(close.kind, "year_end")
+        self.assertEqual(self.balance("3100"), -5500)
+        self.assertEqual(self.balance("5300"), 0)
+        self.assertEqual(self.balance("4000"), 0)
+        results = portfolio(self.user, dict(start=day, end=preview["day"]))["rows"][0]
+        self.assertEqual(results["income"] - results["expenses"], 5500)
+        with self.assertRaises(ValueError):
+            self.reverse(close)
+        with self.assertRaises(ValueError):
+            self.do("expense", account="5300", memo="Rent", amount=10, day=day)
+        self.reconcile()
+
+    def test_late_bank_clearance(self):
+        old = str(localdate() - timedelta(days=2))
+        d = self.do("funds", purpose="Capital", amount=20, day=old, memo="Seed")
+        entry = d.entries.get(account__code="1010")
+        self.do("lock", day=old)
+        with self.assertRaises(ValueError):
+            self.do("clear", id=entry.id, day=old)
+        self.do("clear", id=entry.id)
+        self.do("lock")
+        with self.assertRaises(ValueError):
+            self.do("clear", id=entry.id)
+
     def test_stale_vat(self):
         self.do("settings", name="New company name", vat=15)
         with self.assertRaises(ValueError):

@@ -69,8 +69,40 @@ def exercise():
     retries = race(lambda _: settle(1, replay_key))
     assert None not in retries and len(set(retries)) == 1
     assert Document.objects.count() == 6
+    dispatch(action="credit_limit", party=customer, limit="300")
+
+    def capped_sale(i):
+        try:
+            return sale(i)
+        except ValueError as e:
+            if "Credit limit" not in str(e):
+                raise
+            return None
+
+    assert race(capped_sale).count(None) == 3
+    schedule = dispatch(
+        action="schedule",
+        start=str(localdate()),
+        months=2,
+        total=100,
+        debit="5300",
+        credit="1010",
+        memo="Rent",
+    )["id"]
+
+    def post_due(i):
+        try:
+            return dispatch(action="installment", id=schedule, due=str(localdate()))["doc"]
+        except ValueError as e:
+            if "Schedule changed" not in str(e):
+                raise
+            return None
+
+    assert race(post_due).count(None) == 3
     call_command("verify_books")
-    print("Concurrent numbering, overpayment protection and idempotency passed.")
+    print(
+        "Concurrent numbering, overpayment protection, retries, credit limits and schedules passed."
+    )
 
 
 if __name__ == "__main__":

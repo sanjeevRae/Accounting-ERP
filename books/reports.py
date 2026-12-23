@@ -16,7 +16,12 @@ def portfolio(user, data):
     sums = (
         Entry.objects.filter(document__company__in=companies, document__day__lte=end)
         .values("document__company_id", "account__kind", "account__code")
-        .annotate(balance=Sum("amount"), period=Sum("amount", filter=Q(document__day__gte=start)))
+        .annotate(
+            balance=Sum("amount"),
+            period=Sum(
+                "amount", filter=Q(document__day__gte=start) & ~Q(document__kind="year_end")
+            ),
+        )
     )
     for r in sums:
         target = rows.get(r["document__company_id"])
@@ -37,6 +42,14 @@ def portfolio(user, data):
 
 
 def snapshot(c, day):
+    require(
+        not c.journalrequest_set.filter(day__lte=day, status="Pending").exists(),
+        "Review pending journals before closing.",
+    )
+    require(
+        not c.schedule_set.filter(due__lte=day, stopped=False).exists(),
+        "Post or stop overdue schedules before closing.",
+    )
     require(
         not c.statement_set.filter(day__lte=day, entry=None).exists(),
         "Match statement lines before closing.",

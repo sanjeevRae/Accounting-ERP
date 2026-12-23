@@ -119,7 +119,7 @@ function operationsView() {
               ? "red"
               : "",
         ),
-        o.status === "Approved"
+        ["Approved", "Partial"].includes(o.status)
           ? writeBtn("Fulfill", "fulfill:" + o.id)
           : o.status === "Pending" && o.author__username !== S.username
             ? writeBtn("Review", "review:" + o.id)
@@ -290,17 +290,38 @@ function operationsView() {
     `<article class="sheet"><div class="tools"><div class="tabs">${labels.map((l) => button(l, "tab:" + l, "", l === tab ? "selected" : "")).join("")}</div>${button("CSV", "csv", "download", "bare")}</div>${body}</article>`
   );
 }
+function deliveries(id) {
+  return S.docs.filter((d) => d.data.order == id && !d.reversed);
+}
+function orderLeft(id, r) {
+  return (
+    (Math.round(Number(r.qty) * 1000) -
+      sum(
+        deliveries(id),
+        (d) => d.data.lines.find((l) => l.product == r.product)?.qty || 0,
+      )) /
+    1000
+  );
+}
 function orderView(id) {
   const o = S.orders.find((i) => i.id == id);
-  return `<p>${esc(S.p[o.party_id].name)} · Order #${o.id} · ${o.day}</p>${table(
-    ["Item", "Quantity", "Rate"],
-    o.details.lines.map((r) => [
-      "",
-      esc(S.i[r.product].name),
-      esc(r.qty),
-      esc(r.price),
-    ]),
-  )}<p>${esc(o.details.memo)}</p><b>NPR ${fmt(o.details.total)}</b><p>Submitted by ${esc(o.author__username)} · ${o.status} ${esc(o.reviewer__username)}</p>`;
+  return (
+    `<p>${esc(S.p[o.party_id].name)} · Order #${o.id} · ${o.day}</p>${table(
+      ["Item", "Quantity", "Rate", "Remaining"],
+      o.details.lines.map((r) => [
+        "",
+        esc(S.i[r.product].name),
+        esc(r.qty),
+        esc(r.price),
+        orderLeft(id, r),
+      ]),
+    )}<p>${esc(o.details.memo)}</p><b>NPR ${fmt(o.details.total)}</b><p>Submitted by ${esc(o.author__username)} · ${o.status} ${esc(o.reviewer__username)}</p>` +
+    (modal.open && modal.querySelector("form")
+      ? ""
+      : deliveries(id)
+          .map((d) => button(d.number, "doc:" + d.id, "", "link"))
+          .join(""))
+  );
 }
 function operationForm(kind, id) {
   const d = S.d[id];
@@ -386,10 +407,27 @@ function operationForm(kind, id) {
         ]);
       break;
     case "fulfill": {
+      wide = true;
       const order = S.orders.find((x) => x.id == id);
       content =
         key +
         `<div class="full">${orderView(id)}</div>` +
+        order.details.lines
+          .filter((r) => orderLeft(id, r) > 0)
+          .map((r) =>
+            input(
+              "deliver_" + r.product,
+              esc(S.i[r.product].name) + " · quantity now",
+              orderLeft(id, r),
+              "number",
+              'data-delivery="' +
+                r.product +
+                '" max="' +
+                orderLeft(id, r) +
+                '"',
+            ),
+          )
+          .join("") +
         todayField() +
         input("due", "Due date", shift(S.today, 30), "date") +
         warehouseField() +
@@ -397,7 +435,7 @@ function operationForm(kind, id) {
         (S.p[order.party_id].kind === "supplier"
           ? input("reference", "Supplier bill no.")
           : "");
-      submit = "Post full order";
+      submit = "Post delivery";
       break;
     }
     case "open_shift":
@@ -499,7 +537,13 @@ function operationForm(kind, id) {
         (kind === "transfer"
           ? warehouseField("target", "Destination")
           : input("price", "Unit cost for increases", 0, "number") +
-            select("opening", "Opening inventory", yn, "no", "") +
+            select(
+              "opening",
+              "Opening inventory",
+              yn,
+              id === "opening" ? "yes" : "no",
+              "",
+            ) +
             memoField(false));
       break;
     case "credit":
@@ -525,6 +569,7 @@ function operationForm(kind, id) {
     wide,
   );
   if (["order", "produce"].includes(kind)) addMaterial(kind);
+  $$("[data-delivery]").forEach((el) => (el.step = "0.001"));
 }
 function addMaterial(kind) {
   $("#lines").insertAdjacentHTML(
