@@ -6,6 +6,8 @@ This checklist separates implemented pilot features from remaining engineering a
 
 See the [comparison, formula examples and verification notes](accounting-review.md).
 
+The [product gap map](product-gap-map.md) tracks Tally 7.2, TallyPrime, BUSY, Marg ERP 9, Swastik and Tigg evaluation scenarios. Use the [migration guide](migration.md) to rehearse an opening import.
+
 Local books include PAN, VAT and TDS records. External tax submission is outside the product scope. No tax authority credentials are needed to run the application.
 
 - [x] Review opening journal data, post opening balances, require independent manual journal review, record cash transfers and borrowing.
@@ -18,6 +20,8 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [x] Add date-filtered day, bank, cash and account books, separate bank references, multiple cash and bank accounts, groups, transfers and balance comparisons.
 - [x] Support local dated VAT rates, tax-inclusive and exclusive billing, zero-rated products, input VAT on expenses, TDS by percentage, TDS recovery and balance write-offs.
 - [x] Report VAT against the ledger, purchases, sales, withholding, project results, financial ratios and stock movements by location.
+- [x] Map Excel and delimited exports, convert a subset of Tally contact XML, verify supporting balances, apply reviewer policy and post an atomic opening with receipt.
+- [x] Match multiple same-day bank statement lines and ledger entries, classify cash movements and show a 13-week due-date forecast.
 
 ## Implemented in the pilot
 
@@ -48,7 +52,7 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 ### Extended workflows
 
 - [ ] Separate delivery notes and receipt documents, credit overrides, serial/batch/expiry control, landed costs, stock reservations, barcode labels and three-way purchase matching.
-- [ ] Branch accounting and eliminations, separate foreign currency ledgers, period-end FX revaluation, bank feeds and many-to-many statement matching.
+- [ ] Branch accounting and eliminations, separate foreign currency ledgers, period-end FX revaluation, bank feeds and cross-date or mixed-direction settlement batches.
 - [ ] Unattended recurring posting, leave and statutory payroll, fixed-asset tax books, approval thresholds and configurable approval chains.
 - [ ] Versioned bills of materials, production planning, labor and overhead allocation, work in progress, returns against closed POS shifts, offline POS and receipt printers.
 - [ ] Advanced CRM activities, documents and OCR, project budgets and time tracking, integrations, optional forecasting and reviewed AI assistance.

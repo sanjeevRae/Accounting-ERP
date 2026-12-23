@@ -103,7 +103,9 @@ def extra_voucher(c, kind, data, day, warehouse, cash):
             and not related.filter(day__gt=day).exists(),
             "Asset disposed or has later depreciation.",
         )
-        depreciation = sum(d.total for d in related.filter(kind="depreciation"))
+        depreciation = asset.data.get("accumulated", 0) + sum(
+            d.total for d in related.filter(kind="depreciation")
+        )
         proceeds = amount(data.get("amount"))
         gain = proceeds + depreciation - asset.total
         v.entries = [

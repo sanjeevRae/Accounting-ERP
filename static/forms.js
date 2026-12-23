@@ -616,6 +616,12 @@ document.addEventListener("submit", async (e) => {
   checkpoints.capture();
   const data = Object.fromEntries(new FormData(form));
   if (action === "pay_run") data.employees = payRows();
+  if (action === "group_match") {
+    for (const side of ["entries", "statements"])
+      data[side] = $$(`[data-side="${side}"]:checked`).map((el) =>
+        Number(el.value),
+      );
+  }
   if (action === "fulfill") {
     data.deliver = {};
     for (const el of $$("[data-delivery]")) {

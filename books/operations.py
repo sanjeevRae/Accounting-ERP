@@ -5,6 +5,7 @@ import csv
 import hashlib
 from decimal import Decimal
 from io import StringIO
+from uuid import uuid4
 
 from django.utils.timezone import localdate, now
 
@@ -34,6 +35,7 @@ operations = {
     "policy",
     "statement",
     "match",
+    "group_match",
     "unmatch",
     "open_shift",
     "close_shift",
@@ -84,6 +86,53 @@ def fulfill_order(c, user, o, data):
     o.status = "Fulfilled" if complete else "Partial"
     o.save()
     return doc
+
+
+def group_match(c, data):
+    def selection(key):
+        ids = data.get(key)
+        require(
+            isinstance(ids, list)
+            and 1 <= len(ids) <= 100
+            and all(type(pk) is int and 0 < pk < 2**53 for pk in ids)
+            and len(set(ids)) == len(ids),
+            "Choose 1–100 distinct records on each side.",
+        )
+        return ids
+
+    line_ids, entry_ids = selection("statements"), selection("entries")
+    lines = c.statement_set.filter(pk__in=line_ids, entry=None, match_group=None)
+    amounts = list(lines.values_list("bank", "day", "amount"))
+    require(len(amounts) == len(line_ids), "Statement selection changed. Refresh and retry.")
+    bank, day, first = amounts[0]
+    require(not c.lock or day > c.lock, "Locked bank period.")
+    require(
+        all(b == bank and d == day and v * first > 0 for b, d, v in amounts),
+        "Select one bank, statement date and direction.",
+    )
+    entries = Entry.objects.filter(
+        document__company=c,
+        account__company=c,
+        account__book="bank",
+        account__code=bank,
+        document__day__lte=day,
+        cleared=None,
+        match_group=None,
+        pk__in=entry_ids,
+    )
+    values = list(entries.values_list("amount", flat=True))
+    total = sum(v for _, _, v in amounts)
+    require(
+        len(values) == len(entry_ids)
+        and all(v * first > 0 for v in values)
+        and sum(values) == total,
+        "Select open entries in the same direction with equal totals through the statement date.",
+    )
+    group = uuid4()
+    lines.update(match_group=group)
+    entries.update(cleared=day, match_group=group)
+    message = f"Matched bank {bank} · {day} · {len(amounts)} lines to {len(values)} entries · NPR {total / 100:,.2f} · {group}"
+    return message, {"group": str(group), "entries": entry_ids, "statements": line_ids}
 
 
 def operate(c, user, role, action, data):
@@ -210,8 +259,23 @@ def operate(c, user, role, action, data):
         require(batch, "No statement lines.")
         Statement.objects.bulk_create(batch)
         msg = f"Imported {len(batch)} bank lines"
+    elif action == "group_match":
+        return group_match(c, data)
     elif action in ("match", "unmatch"):
         line = fetch(Statement, c, data.get("id"))
+        if line.match_group or data.get("group"):
+            require(
+                action == "unmatch"
+                and line.match_group
+                and str(line.match_group) == data.get("group"),
+                "Match changed. Refresh and check the entire group.",
+            )
+            require(not c.lock or line.day > c.lock, "Locked bank period.")
+            c.statement_set.filter(match_group=line.match_group).update(match_group=None)
+            Entry.objects.filter(document__company=c, match_group=line.match_group).update(
+                cleared=None, match_group=None
+            )
+            return f"Unmatched bank {line.bank} · {line.match_group}", {}
         if action == "match":
             require(not line.entry_id, "Statement already matched.")
             entry = Entry.objects.get(

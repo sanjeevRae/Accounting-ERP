@@ -1,0 +1,45 @@
+# Accounting capability review
+
+Khata is a Nepal-focused accounting pilot. The comparison uses the requested products as workflow benchmarks. It is based on code, tests, and the accounting requirements, with no live vendor installations, version-specific feature audit, customer backups or vendor-certified export samples. A source label records provenance. It does not prove compatibility with that product's native database. IRD submission remains excluded by design.
+
+## What works today
+
+| Area | Available workflows | Important boundary |
+| --- | --- | --- |
+| Ledgers | Chart, manual and reviewed journals, contra transfers, day book, cash book, bank book, account ledger, group totals, balance sheet, trial balance, P&L and period locking | One reporting group and one project per voucher. Financial reports in NPR |
+| Selling and buying | Quotes, orders, approvals, partial fulfillment, credit and cash sales, POS, returns, advances, allocations, aging, statements, credit limits and write-offs | No independent goods receipt, delivery note or three-way match |
+| Tax | Editable and dated VAT, inclusive and exclusive amounts, exempt and zero rating, VAT on expenses, TDS by amount or percentage, settlement, recovery and reconciliation | Manual eligibility and tax policy. No filing, certification or statutory payroll calculation |
+| Finance | Loan and capital movements, interest, scheduled accruals, straight-line depreciation, disposal, budgets, financial ratios, realized FX differences on single bills, cash flow and 13-week forecast | Loans share one principal ledger. No instrument schedules, FX revaluation or consolidated eliminations |
+| Inventory | Warehouse movements, counts, moving average, stock cards, production consumption, low-stock alerts and scanner entry | No lot, serial, expiry, landed cost or production overhead ledger |
+| Continuity and access | Owner, accountant and viewer permissions, optional MFA, draft recovery, retry protection, event trail and backup tooling | Recovery depends on confirmed saves. Database administrators can modify stored data |
+| Migration | Mapped CSV, TSV, one-sheet XLSX, limited Tally contact XML, approval and reconciliation of opening balances | New masters and balance-forward cutover. Historical vouchers and native backups stay in the source |
+
+## Comparison and acceptance targets
+
+The rows identify workflows to prove in a side-by-side evaluation. Features and formats can vary by product version, country and licence.
+
+| Benchmark | Start with these Khata workflows | Remaining acceptance tests |
+| --- | --- | --- |
+| Tally 7.2 | Ledger and voucher entry, bill references, opening trial balance and stock | Rehearse an actual legacy export, verify encoding, fiscal dates, group ancestry and historical voucher numbers |
+| TallyPrime | Multiple banks, registers, reviewed journals, cost centres and outstanding bills | Validate native XML variants, split allocations, account hierarchies, post-dated instruments, interest and revaluation |
+| BUSY Accounting | Mapped masters and balances, orders, inventory, taxation and bank reconciliation | Check price lists, alternate units, discount schemes, serial/batch ledgers and branch reporting |
+| Marg ERP 9 | POS, SKU lookup, purchase returns, stock and expiry-sensitive migration review | Add batch, expiry, near-expiry return, MRP, free stock, pack conversions and distributor schemes before a pharmacy rollout |
+| Swastik Accounting | Nepal fiscal years, AD input, BS voucher dates, PAN, VAT, TDS, trial balance and statements | Validate real Nepali exports, BS input, local tax schedules, print formats, withholding classes and auditor workpapers |
+| Tigg | Web access, company switching, drafts, uploads, orders, inventory, POS, CRM and project reporting | Verify source export coverage, offline and restaurant POS requirements, approval routing, mobile workflows and integration needs |
+
+## Implementation checklist
+
+- [x] **Migration** — templates, column matching, explicit ignored columns, source ledger mapping, duplicate rejection, line errors, contacts, items, locations and accounts.
+- [x] **Financial opening** — open invoices and bills, advances, stock carrying values, prior asset depreciation, tax balances, automatic offset reconciliation, review tickets and receipts. See the [migration guide](migration.md).
+- [x] **Treasury** — grouped same-day matching, unmatch controls, classified cash flows and an invoice-based 13-week forecast. See the [finance guide](finance.md).
+- [x] **Quality** — browser cutover, conditional reviewer separation, rollback, changed-file rejection, workbook and XML handling, group clearance and locking, 5,000-contact import and 10,000-voucher ledger tests.
+- [ ] **Before any live cutover** — get anonymized exports and independent control reports for the exact product version. Reconcile each account, party, reference, warehouse, asset and tax period to zero difference. Rehearse a restore and parallel close. Secure accountant signoff on statutory formats and policies.
+- [ ] **Migration coverage** — build versioned adapters and redacted regression fixtures. Preserve original IDs, cancellations, allocations, foreign balances, documents and audit links when replaying history. Prove replay equals the source trial balance and cannot duplicate an opening.
+- [ ] **Core finance** — individual loan schedules, accrued interest, post-dated cheques, bank feeds, formal cash flow policy for journals, FX closing and reversals, nested groups, multi-project allocations and branch eliminations.
+- [ ] **Trading and production** — receipt and dispatch notes, reservations, three-way matching, batch and serial traceability, expiry, multiple units, pricing rules, landed cost, versioned BOM, work in progress, overhead absorption and offline register sync.
+- [ ] **Security and scale** — mandatory MFA policy and administrative recovery, finer payroll permissions, immutable off-host audit retention, attachment scanning, server-side history search and exports, restore drills and concurrent load tests at customer size.
+- [ ] **Release** — validate legal, privacy, deployment, support and monitoring requirements in the [release checklist](roadmap.md). Include payroll contributions, withholding rules, asset taxes and issue numbering in the statutory review.
+
+## Verification evidence
+
+The SQLite and PostgreSQL test runs each exercised 62 tests, including three Chromium workflows and two performance checks. The concurrent writer exercise ran separately on both engines. A 5,000-contact preview plus commit took 0.48 s and 53 queries on SQLite, 0.70 s and 27 queries on PostgreSQL in one local run. These figures cover the service and database with synthetic data. They exclude upload, workbook conversion, page refresh and browser rendering. The workspace still loads full history in batches. A benchmark result is not an uptime or capacity guarantee.

@@ -1,5 +1,8 @@
 asgiref==3.14.0
 django==5.2.20
+defusedxml==0.7.1
+et-xmlfile==2.0.0
+openpyxl==3.1.5
 gunicorn==27.0.1
 nepali-datetime==1.0.8.5
 sqlparse==0.6.1

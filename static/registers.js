@@ -438,8 +438,15 @@ function taxBooks(entries, docs, all) {
           (e) => e.amount,
         ),
     );
+    const migrated = taxBalance(
+      entries.filter(
+        (e) =>
+          e.doc.day >= rangeFrom &&
+          (S.d[e.doc.original] || e.doc).data.opening_tax,
+      ),
+    );
     const net = sale[3] - buy[3],
-      expected = before + net - settled;
+      expected = before + migrated + net - settled;
     return (
       bookMetrics([
         ["Output VAT", sale[3]],
@@ -466,6 +473,7 @@ function taxBooks(entries, docs, all) {
         ["VAT reconciliation", "NPR"],
         [
           ["", "Opening payable (credit negative)", money(before)],
+          ["", "Imported VAT balances (net of reversals)", money(migrated)],
           ["", "Net VAT on transactions", money(net)],
           ["", "Less payments (net of reversals)", money(settled)],
           ["", "Expected closing balance", money(expected)],

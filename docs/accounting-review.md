@@ -40,6 +40,8 @@ Back up an existing installation and run `python manage.py migrate` before start
 
 ## Verification and scope
 
+The [capability review](product-gap-map.md) covers subsequent migration, bank matching and cash reporting work. [Finance desk](finance.md) explains the cash flow classifications and forecast exclusions.
+
 The repeatable test in `books.benchmark` uses 10,000 synthetic vouchers and 20,000 ledger lines. It measures the query and JSON serialization only. In a local trial, the PostgreSQL median at offset 9,900 fell from 5,666.6 ms to 41.2 ms after adding an account/document index and reading near-end pages from the end. The equivalent SQLite observation fell from 48.2 to 28.8 ms. A 75-row deep page fell from 7,646 bytes to 4,390 bytes. Timing varies with database statistics, host load and table sizes. These are local measurements from the optimization pass, before the cleared-balance display was added.
 
 The application uses the server to page cash, bank and individual account books. The workspace still downloads all posted history in batches. Other registers, exports and printing depend on browser memory. Large-company acceptance testing, hierarchical ledger groups, split cost allocations, bank feeds, cheque workflows, withholding classifications and thresholds, foreign currency revaluation, formal cash flow classifications, consolidation and the remaining roadmap are open.

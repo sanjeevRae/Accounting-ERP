@@ -33,6 +33,7 @@ const extraTitles = {
   policy: "Purchase approval policy",
   statement: "Import bank statement",
   match: "Match statement",
+  group_match: "Match multiple bank records",
   unmatch: "Remove match",
   open_shift: "Open register",
   close_shift: "Close register",
@@ -182,24 +183,30 @@ function operationsView() {
         ]),
     );
   } else if (tab === "Bank matches") {
+    const vouchers = new Map(S.entries.map((e) => [e.id, e.doc]));
     actions = create("statement", "Import statement");
     info =
-      S.statements.filter((l) => !l.entry_id).length +
+      S.statements.filter((l) => !l.entry_id && !l.match_group).length +
       " unmatched statement lines";
     body = table(
       ["Date", "Bank", "Bank reference", "Amount", "Book reference", ""],
       S.statements.map((l) => {
-        const doc = S.entries.find((e) => e.id === l.entry_id)?.doc;
+        const doc = vouchers.get(l.entry_id);
         return [
           doc ? "doc:" + doc.id : "",
           l.day,
           accountName(l.bank),
           esc(l.reference),
           money(l.amount),
-          doc?.number || "—",
-          doc
-            ? writeBtn("Unmatch", "unmatch:" + l.id)
-            : writeBtn("Match", "match:" + l.id),
+          doc?.number ||
+            (l.match_group ? "Group · " + esc(l.match_group.slice(0, 8)) : "—"),
+          doc || l.match_group
+            ? writeBtn(
+                l.match_group ? "Unmatch group" : "Unmatch",
+                "unmatch:" + l.id,
+              )
+            : writeBtn("Match", "match:" + l.id) +
+              writeBtn("Group", "group_match:" + l.id),
         ];
       }),
     );
@@ -458,9 +465,53 @@ function operationForm(kind, id) {
       content = cashField("bank", "Bank account", "bank") + content;
       submit = "Import";
       break;
+    case "group_match": {
+      const line = S.statements.find((l) => l.id == id);
+      const same = (v) => Math.sign(v) === Math.sign(line.amount);
+      const box = (name, r, label) =>
+        `<label class="matchRow"><input type="checkbox" data-side="${name}" data-value="${r.amount}" value="${r.id}" ${r === line ? "checked disabled" : ""}><span>${esc(label)}</span>${money(r.amount)}</label>`;
+      const lines = S.statements.filter(
+        (l) =>
+          l.bank === line.bank &&
+          l.day === line.day &&
+          !l.entry_id &&
+          !l.match_group &&
+          same(l.amount),
+      );
+      const entries = S.entries.filter(
+        (e) =>
+          e.code === line.bank &&
+          !e.cleared &&
+          e.doc.day <= line.day &&
+          same(e.amount),
+      );
+      wide = true;
+      content = `<div class="full"><p>${accountName(line.bank)} · ${line.day} · Select up to 100 records on each side with the same direction and total.</p>
+        <h3>Statement lines</h3><div class="matchList">${lines.map((l) => box("statements", l, l.reference)).join("")}</div>
+        <h3>Uncleared ledger entries</h3><div class="matchList">${entries.map((e) => box("entries", e, e.doc.day + " · " + e.doc.number + " · " + partyName(e.doc))).join("") || "No eligible entries"}</div>
+        <output id="matchTotals" aria-live="polite"></output></div>`;
+      submit = "Match group";
+      break;
+    }
     case "match":
     case "unmatch": {
       const l = S.statements.find((x) => x.id == id);
+      if (kind === "unmatch" && l.match_group) {
+        const entries = S.bankGroups.filter(
+          ([group]) => group === l.match_group,
+        );
+        const lines = S.statements.filter(
+          (row) => row.match_group === l.match_group,
+        );
+        content =
+          key +
+          hidden("group", l.match_group) +
+          `<div class="full"><p>Remove the entire match on ${l.day} for ${accountName(l.bank)}?</p>
+          <p>Statement lines · ${lines.map((row) => esc(row.reference)).join(", ")}</p>
+          <p>Vouchers · ${entries.map(([, , doc]) => esc(S.d[doc].number)).join(", ")}</p></div>`;
+        submit = "Remove group";
+        break;
+      }
       const opts = S.entries
         .filter(
           (e) =>
@@ -571,6 +622,26 @@ function operationForm(kind, id) {
     wide,
   );
   if (["order", "produce"].includes(kind)) addMaterial(kind);
+  if (kind === "group_match") {
+    const update = () => {
+      const total = (side) =>
+        sum($$(`[data-side="${side}"]:checked`), (e) =>
+          Number(e.dataset.value),
+        );
+      const a = total("statements"),
+        b = total("entries");
+      $("#matchTotals").textContent =
+        "Statement " +
+        fmt(a) +
+        " · Ledger " +
+        fmt(b) +
+        " · Difference " +
+        fmt(a - b);
+      modal.querySelector("button.primary").disabled = a !== b;
+    };
+    modal.querySelector("form").addEventListener("change", update);
+    update();
+  }
   $$("[data-delivery]").forEach((el) => (el.step = "0.001"));
 }
 function addMaterial(kind) {

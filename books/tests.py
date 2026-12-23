@@ -803,6 +803,35 @@ class PostingTests(TestCase):
             self.do("fulfill", id=order, reference="B2")
         self.reconcile()
 
+    def test_group_matches_and_lock(self):
+        from django.core.management import CommandError
+
+        docs = [self.do("expense", account="5300", memo="Rent", amount=v) for v in (100, 200)]
+        entries = [d.entries.get(account__code="1010").pk for d in docs]
+        self.do("statement", csv=f"date,reference,amount\n{self.day},A,-250\n{self.day},B,-50")
+        ids = list(self.c.statement_set.values_list("pk", flat=True))
+        with self.assertRaises(ValueError):
+            self.do("group_match", entries=entries[:1], statements=ids)
+        with self.assertRaises(ValueError):
+            self.do("group_match", entries=entries, statements=ids + ids)
+        result = self.do("group_match", entries=entries, statements=ids)
+        self.reconcile()
+        with self.assertRaises(ValueError):
+            self.do("clear", id=entries[0])
+        with self.assertRaises(ValueError):
+            self.do("unmatch", id=ids[0])
+        with self.assertRaises(ValueError):
+            self.reverse(docs[1])
+        self.do("unmatch", id=ids[1], group=result["group"])
+        self.assertFalse(Entry.objects.filter(cleared__isnull=False).exists())
+        group = self.do("group_match", entries=entries, statements=ids)["group"]
+        self.do("lock")
+        with self.assertRaises(ValueError):
+            self.do("unmatch", id=ids[0], group=group)
+        self.c.statement_set.filter(pk=ids[0]).update(amount=-100)
+        with self.assertRaises(CommandError):
+            self.reconcile()
+
     def test_bank_statement(self):
         expense = self.do("expense", account="5300", memo="Rent", amount=500)
         self.do("statement", csv=f"date,reference,amount\n{self.day},TX1,-500\n{self.day},TX2,500")

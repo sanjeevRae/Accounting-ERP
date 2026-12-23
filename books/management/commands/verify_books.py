@@ -18,6 +18,43 @@ def round_ratio(numerator, denominator):
     return int((Decimal(numerator) / denominator).to_integral_value(rounding=ROUND_HALF_UP))
 
 
+def verify_bank(company, docs):
+    where = f"company {company.pk}, bank matching"
+    groups = {}
+    for row in company.statement_set.select_related("entry__account", "entry__document"):
+        if row.entry_id:
+            e = row.entry
+            check(
+                not row.match_group
+                and not e.match_group
+                and e.document.company_id == company.pk
+                and e.account.code == row.bank
+                and e.account.book == "bank"
+                and e.amount == row.amount
+                and e.document.day <= row.day == e.cleared,
+                where,
+            )
+        elif row.match_group:
+            group = groups.setdefault(row.match_group, [row.bank, row.day, 0])
+            check(group[:2] == [row.bank, row.day] and group[2] * row.amount >= 0, where)
+            group[2] += row.amount
+    for d in docs:
+        for e in d.entries.all():
+            if e.match_group:
+                group = groups.get(e.match_group)
+                check(
+                    group
+                    and group[:2] == [e.account.code, e.cleared]
+                    and e.account.book == "bank"
+                    and d.day <= e.cleared
+                    and group[2] * e.amount > 0
+                    and abs(group[2]) >= abs(e.amount),
+                    where,
+                )
+                group[2] -= e.amount
+    check(all(total == 0 for _, _, total in groups.values()), where)
+
+
 def verify_tax(d, entries, at):
     # Independently recompute tax using saved terms, never today's company rate.
     data = d.data
@@ -79,6 +116,7 @@ class Command(BaseCommand):
                 .order_by("day", "id")
             )
             reversed_ids = {d.reversal_of_id for d in docs if d.reversal_of_id}
+            verify_bank(c, docs)
             gl = Counter()
             expected = Counter()
             outstanding = Counter()
@@ -103,6 +141,18 @@ class Command(BaseCommand):
                     check(quantities[key] or not values[key], at)
                 if d.pk in reversed_ids:
                     continue
+                if d.kind == "journal" and d.data.get("migration"):
+                    for code, value in d.data["opening_tax"].items():
+                        check(sum(e.amount for e in entries if e.account.code == code) == value, at)
+                        expected[code] += value
+                if d.kind == "asset":
+                    expected["1500"] += d.total
+                    expected["1510"] -= d.data.get("accumulated", 0)
+                if d.kind == "depreciation":
+                    expected["1510"] -= d.total
+                if d.kind == "disposal":
+                    expected["1500"] -= d.total
+                    expected["1510"] += d.data["gain"] + d.total - d.data["proceeds"]
                 if d.kind == "expense" and d.tax:
                     check(d.data["net"] + d.tax == d.total, at)
                     expected["1300"] += d.tax
@@ -142,6 +192,6 @@ class Command(BaseCommand):
             expected["1100"] = sum(outstanding[d.pk] for d in docs if d.kind == "sale")
             expected["2000"] = -sum(outstanding[d.pk] for d in docs if d.kind == "purchase")
             expected["1200"] = sum(values.values())
-            for code in ("1100", "2000", "1200", "1300", "2100", "2400", "1400"):
+            for code in ("1100", "2000", "1200", "1300", "2100", "2400", "1400", "1500", "1510"):
                 check(gl[code] == expected[code], f"company {c.pk}, account {code}")
             self.stdout.write(f"Company {c.pk}: {len(docs)} documents reconciled.")

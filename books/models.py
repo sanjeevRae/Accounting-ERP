@@ -92,6 +92,7 @@ class Document(Owned):
 
 
 class Entry(models.Model):
+    match_group = models.UUIDField(null=True, db_index=True)
     document = models.ForeignKey(Document, related_name="entries", on_delete=models.PROTECT)
     account = models.ForeignKey(Account, on_delete=models.PROTECT)
     amount = models.BigIntegerField()  # positive debit, negative credit, in paisa
@@ -229,6 +230,7 @@ class VatRate(Owned):
 
 
 class Statement(Owned):
+    match_group = models.UUIDField(null=True, db_index=True)
     bank = models.CharField(max_length=12, default="1010")
     reference = models.CharField(max_length=100)
     day = models.DateField()

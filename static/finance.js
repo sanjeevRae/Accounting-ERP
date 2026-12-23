@@ -211,11 +211,7 @@ Object.assign(glyphs, {
   year_end: "lock",
   tax_payment: "receipt",
 });
-const glBalance = (code) =>
-  sum(
-    S.entries.filter((e) => e.code === code),
-    (e) => e.amount,
-  );
+const glBalance = (code) => S.balances.get(code) || 0;
 const accountName = (code) =>
   esc(S.accounts.find((a) => a.code === code)?.name);
 const customerLimit = (p) =>
@@ -377,12 +373,19 @@ function financeView() {
     );
   } else if (tab === "Opening balances") {
     intro =
-      "Enter outstanding invoices and opening stock first. Balance account 3300 against the remaining opening journal.";
+      "Import an opening trial balance and its supporting files together, or enter individual balances manually.";
     actions = owner
       ? button("Invoice or bill", "new:opening") +
         button("Stock", "new:count:opening") +
-        button("Load opening journal", "openingCsv", "upload", "primary")
+        button("Load opening journal", "openingCsv", "upload")
       : "";
+    if (S.write && !S.demo)
+      actions += button(
+        owner ? "Import data" : "Review import",
+        "migrate",
+        "file-input",
+        "primary",
+      );
     const codes = [
       "1000",
       "1010",
@@ -394,6 +397,21 @@ function financeView() {
       "3300",
     ];
     body =
+      (S.imports?.length
+        ? '<div class="bar">Recent imports · latest 20</div>' +
+          table(
+            ["Source", "Cutover", "Rows", "Vouchers", "Review", "Receipt"],
+            S.imports.map((r) => [
+              "",
+              esc(r.source),
+              esc(r.day),
+              sum(Object.values(r.counts)),
+              r.vouchers,
+              esc(r.reviewer || "Owner"),
+              esc(r.digest.slice(0, 12)),
+            ]),
+          )
+        : "") +
       `<div class="bar">Current ledger balances · NPR · ${glBalance("3300") ? badge("Offset needs review", "amber") : badge("Offset cleared")}</div>` +
       table(
         ["Code", "Account", "Debit", "Credit"],
@@ -426,7 +444,7 @@ function financeView() {
       ["Opening balance offset", fmt(glBalance("3300")), "ledger:3300"],
       [
         "Unmatched bank lines",
-        S.statements.filter((l) => !l.entry_id).length,
+        S.statements.filter((l) => !l.entry_id && !l.match_group).length,
         "opsTab:Bank matches",
       ],
       [
@@ -709,6 +727,148 @@ async function previewFiscalClose() {
   } catch (err) {
     show("Fiscal year close", "<p>" + esc(err.message) + "</p>");
   }
+}
+
+function cashFlowReport(rows) {
+  const groups = new Map(
+    [
+      "Operating",
+      "Investing",
+      "Financing",
+      "Imported balances",
+      "Unclassified journals",
+    ].map((name) => [name, [0, 0]]),
+  );
+  const moves = new Map(),
+    review = [];
+  let opening = 0,
+    closing = 0;
+  for (const e of rows) {
+    if (!S.a[e.account].book) continue;
+    closing += e.amount;
+    if (e.doc.day < rangeFrom) opening += e.amount;
+    else moves.set(e.doc, (moves.get(e.doc) || 0) + e.amount);
+  }
+  const add = (name, value) => {
+    groups.get(name)[value > 0 ? 0 : 1] += value;
+  };
+  for (const [doc, amount] of moves) {
+    if (!amount) continue;
+    const original = S.d[doc.original] || doc;
+    if (original.data.migration) add("Imported balances", amount);
+    else if (original.kind === "journal") {
+      add("Unclassified journals", amount);
+      review.push([
+        "doc:" + doc.id,
+        doc.day,
+        doc.number,
+        esc(doc.memo),
+        money(amount),
+      ]);
+    } else if (["asset", "disposal"].includes(original.kind))
+      add("Investing", amount);
+    else if (original.kind === "funds") {
+      const interest = (original.data.interest || 0) * (doc.original ? 1 : -1);
+      add("Financing", amount - interest);
+      add("Operating", interest);
+    } else add("Operating", amount);
+  }
+  const totals = [...groups.values()];
+  const inflows = sum(totals, (v) => v[0]),
+    outflows = sum(totals, (v) => v[1]);
+  const net = inflows + outflows;
+  return (
+    bookMetrics([
+      ["Opening balance", opening],
+      ["Net movement", net],
+      ["Closing balance", closing],
+      ["Difference", closing - opening - net],
+    ]) +
+    table(
+      ["Activity", "Inflows", "Outflows", "Net (NPR)"],
+      [
+        ...[...groups].map(([name, [a, b]]) => [
+          "",
+          name,
+          money(a),
+          money(b),
+          money(a + b),
+        ]),
+        ["", "Total movement", money(inflows), money(outflows), money(net)],
+      ],
+    ) +
+    '<p class="bar">Transfers between cash and bank accounts net to zero. Loan interest is operating. Review manual journals separately.</p>' +
+    (review.length
+      ? table(["Date", "Voucher", "Journal to review", "Cash effect"], review)
+      : "")
+  );
+}
+
+function forecastReport(rows) {
+  let balance = sum(rows, (e) => (S.a[e.account].book ? e.amount : 0));
+  const opening = balance;
+  const weeks = Array.from({ length: 13 }, () => [0, 0]);
+  const applied = new Map(),
+    later = [0, 0],
+    overdue = [0, 0];
+  const live = S.docs.filter(
+    (d) => d.day <= rangeTo && !(S.d[d.reversed]?.day <= rangeTo),
+  );
+  for (const d of live)
+    for (const a of d.allocations)
+      applied.set(a.invoice, (applied.get(a.invoice) || 0) + a.amount);
+  for (const d of live) {
+    if (!["sale", "purchase"].includes(d.kind)) continue;
+    const days = (date(d.due) - date(rangeTo)) / 86400000;
+    const bucket =
+      days <= 0
+        ? overdue
+        : days > 91
+          ? later
+          : weeks[Math.floor((days - 1) / 7)];
+    bucket[d.kind === "sale" ? 0 : 1] += d.total - (applied.get(d.id) || 0);
+  }
+  let lowest = balance;
+  const lines = weeks.map(([income, out], i) => {
+    balance += income - out;
+    lowest = Math.min(lowest, balance);
+    return [
+      "",
+      shift(rangeTo, i * 7 + 1) + " – " + shift(rangeTo, (i + 1) * 7),
+      money(income),
+      money(out),
+      money(income - out),
+      money(balance),
+      balance < 0 ? badge("Shortfall", "red") : "",
+    ];
+  });
+  return (
+    bookMetrics([
+      ["Starting funds", opening],
+      ["After 13 weeks", balance],
+      ["Lowest balance", lowest],
+      ["Funding gap", Math.max(0, -lowest)],
+    ]) +
+    '<p class="bar">Only future invoice and bill due dates are projected, assuming full settlement. Due or overdue balances are shown separately. Future expenses, wages, tax, financing and new sales are excluded.</p>' +
+    table(
+      [
+        "Week (AD)",
+        "Receipts",
+        "Payments",
+        "Net change",
+        "Closing funds",
+        "Status",
+      ],
+      lines,
+    ) +
+    table(
+      ["Outside projection", "Receivables", "Payables"],
+      [
+        ["", "Due through " + rangeTo, ...overdue.map((v) => money(v))],
+        ["", "After week 13", ...later.map((v) => money(v))],
+      ],
+    )
+  );
 }
 
 function partyStatement(rows) {

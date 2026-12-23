@@ -9,6 +9,73 @@ from playwright.sync_api import expect, sync_playwright
 
 @override_settings(DEMO=False, PRODUCTION=False)
 class BrowserTests(StaticLiveServerTestCase):
+    def test_migration(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(7000)
+            page.goto(self.live_server_url)
+
+            def click(dest):
+                page.locator(f'[data-go="{dest}"]:visible').first.click()
+
+            click("auth:register")
+            page.fill("[name=username]", "migration")
+            page.fill("[name=password]", "Example-Secret-739!")
+            page.fill("[name=name]", "Hill Station")
+            page.locator("form button.primary").click()
+            page.locator(".hamburger").click()
+            click("finance")
+            click("tab:Opening balances")
+            click("migrate")
+
+            def upload(sheet, content):
+                scope = page.locator(f'details[data-sheet="{sheet}"]')
+                scope.locator("summary").click()
+                scope.locator("input[type=file]").set_input_files(
+                    {"name": sheet + ".csv", "mimeType": "text/csv", "buffer": content.encode()}
+                )
+                expect(scope.locator("summary")).to_contain_text(sheet + ".csv")
+                return scope
+
+            contacts = upload("contacts", "Client,Type,Notes\nHill & Co,customer,skip")
+            contacts.locator('[data-field="name"]').select_option("Client")
+            contacts.locator("input[type=checkbox]").check()
+            upload("bills", "party,reference,due,amount\nHill & Co,OLD-1,2024-01-02,20")
+            upload(
+                "balances", "Ledger Name,debit,credit\nDebtors,20,\nBank,100,\n2100,,5\n3000,,115"
+            )
+            page.get_by_text("Match ledgers", exact=True).click()
+            page.locator('[data-ledger="Debtors"]').fill("1100")
+            expect(page.locator('[data-ledger="Bank"]')).to_have_value("1010")
+            page.get_by_text("Preview import", exact=True).click()
+            expect(page.locator("#reviewStep")).to_contain_text("Control totals match")
+            self.assertTrue(
+                page.locator("dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
+            )
+            page.get_by_text("Confirm import", exact=True).click()
+            expect(page.locator("#reviewStep")).to_contain_text("Import complete")
+            click("close")
+            expect(page.locator(".sheet")).to_contain_text("Recent imports")
+            page.locator(".hamburger").click()
+            click("registers")
+            page.select_option("#registerName", label="VAT summary")
+            expect(page.locator(".sheet")).to_contain_text("Imported VAT balances")
+            expect(page.locator("tr").filter(has_text="Difference").last).to_contain_text("0.00")
+            page.set_viewport_size({"width": 1280, "height": 850})
+            click("reports")
+            click("tab:Cash flow")
+            expect(page.locator("tr").filter(has_text="Imported balances")).to_contain_text(
+                "100.00"
+            )
+            click("tab:Cash forecast")
+            expect(page.locator("tr").filter(has_text="Due through")).to_contain_text("20.00")
+            expect(page.locator(".bookMetrics")).to_contain_text("100.00")
+            self.assertFalse(errors)
+            browser.close()
+
     def test_full_flow(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))
@@ -136,6 +203,18 @@ class BrowserTests(StaticLiveServerTestCase):
             expect(page.locator(".sheet")).to_contain_text("Unmatch")
             page.get_by_text("Unmatch", exact=True).click()
             submit()
+            page.get_by_text("Group", exact=True).click()
+            wrong = page.locator(".matchRow").filter(has_text="ADV-00001").locator("input")
+            wrong.check()
+            expect(page.locator("#matchTotals")).to_contain_text("Difference 40.00")
+            expect(page.locator("form button.primary")).to_be_disabled()
+            wrong.uncheck()
+            page.locator(".matchRow").filter(has_text="REC-00001").locator("input").check()
+            expect(page.locator("#matchTotals")).to_contain_text("Difference 0.00")
+            submit()
+            page.get_by_text("Unmatch group", exact=True).click()
+            expect(page.locator("dialog")).to_contain_text("REC-00001")
+            submit()
             click("tab:Projects")
             click("new:project")
             fill(name="Delivery", budget=2000)
@@ -206,6 +285,10 @@ class BrowserTests(StaticLiveServerTestCase):
             submit()
             expect(page.locator("dialog")).to_contain_text("8,000.00")
             click("close")
+            click("reports")
+            click("tab:Cash flow")
+            expect(page.locator("tr").filter(has_text="Financing")).to_contain_text("8,000.00")
+            click("finance")
             click("tab:Schedules")
             click("new:schedule")
             page.select_option("[name=debit]", value="5300")

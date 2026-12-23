@@ -557,7 +557,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             and not previous.filter(day__gt=day).exists(),
             "No installment due. Depreciation starts in the month after acquisition.",
         )
-        basis = asset.total - asset.data["residual"]
+        basis = asset.total - asset.data["residual"] - asset.data.get("accumulated", 0)
         total = rounded(basis * index, asset.data["life"]) - rounded(
             basis * (index - 1), asset.data["life"]
         )
@@ -803,6 +803,7 @@ def execute(user, cid, data):
     if action in (
         "writeoff",
         "settings",
+        "import_commit",
         "lock",
         "member",
         "budget",
@@ -815,7 +816,11 @@ def execute(user, cid, data):
         "count",
     ):
         require(role == "Owner", "Only the owner can change these settings.")
-    if action in finance_actions or (action == "journal" and c.review_journals):
+    if action == "import_commit":
+        from .cutover import commit
+
+        message, result = commit(c, user, data)
+    elif action in finance_actions or (action == "journal" and c.review_journals):
         message, result = finance(c, user, role, action, data)
     elif action in operations:
         message, result = operate(c, user, role, action, data)
@@ -931,7 +936,7 @@ def execute(user, cid, data):
         message = "Created account " + code + " " + a.name
     elif action == "clear":
         e = Entry.objects.get(document__company=c, account__book="bank", pk=data.get("id"))
-        require(not hasattr(e, "statement"), "Unmatch the bank statement first.")
+        require(not e.match_group and not hasattr(e, "statement"), "Unmatch the bank statement first.")
         require(
             data.get("expected_cleared", bool(e.cleared)) == bool(e.cleared),
             "Clearance changed. Reload the bank register.",
@@ -950,11 +955,12 @@ def execute(user, cid, data):
             require(
                 role == "Owner"
                 or not (
-                    doc.reversal_of.data.get("schedule")
+                    doc.reversal_of.data.get("migration")
+                    or doc.reversal_of.data.get("schedule")
                     or doc.reversal_of.kind == "journal"
                     and c.review_journals
                 ),
-                "Only the owner can reverse a controlled journal.",
+                "Only the owner can reverse a controlled journal or migration.",
             )
             require(
                 role == "Owner" or doc.reversal_of.kind not in ("payroll", "writeoff"),

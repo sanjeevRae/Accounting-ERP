@@ -118,6 +118,11 @@ def state(request, data):
             )
         ),
         statements=list(c.statement_set.order_by("-day").values()),
+        bankGroups=list(
+            c.account_set.filter(entry__match_group__isnull=False).values_list(
+                "entry__match_group", "entry__id", "entry__document_id"
+            )
+        ),
         shifts=list(
             c.shift_set.order_by("-id").values(
                 "id", "cashier__username", "opening", "expected", "counted", "ended", "started"
@@ -136,6 +141,11 @@ def state(request, data):
     )
     if m.role == "Owner":
         result["members"] = list(c.membership_set.values("user__username", "role"))
+        result["imports"] = list(
+            c.event_set.filter(result__has_key="migration")
+            .order_by("-pk")
+            .values_list("result__migration", flat=True)[:20]
+        )
     result["budgets"] = list(c.budget_set.values())
     for key, manager in [
         ("staff", c.employee_set if owner else c.employee_set.none()),
@@ -286,6 +296,39 @@ def api(request):
 
         else:
             require(authorized(request), "Session expired. Reload to sign in.")
+            if action in (
+                "import_schema",
+                "import_columns",
+                "import_preview",
+                "import_approve",
+                "import_ledgers",
+            ):
+                from .cutover import preview
+                from .import_files import SCHEMAS, inspect_file, records
+
+                m = request.user.membership_set.select_related("company").get(
+                    company_id=data["cid"], role__in=["Owner", "Accountant"]
+                )
+                require(not settings.DEMO, "Use a private company for imports.")
+                if action == "import_schema":
+                    return JsonResponse(SCHEMAS)
+                if action == "import_ledgers":
+                    return JsonResponse(
+                        {
+                            "ledgers": [
+                                field(r, "code", 120)
+                                for _, _, r in records({"balances": data["files"]["balances"]})
+                            ]
+                        }
+                    )
+                if action == "import_columns":
+                    if data.get("format"):
+                        from .conversion import convert
+
+                        converted = convert(data)
+                        return JsonResponse({**converted, **inspect_file({**data, **converted})})
+                    return JsonResponse(inspect_file(data))
+                return JsonResponse(preview(m, data))
             if action == "closing_preview":
                 from .finance import closing_preview
 

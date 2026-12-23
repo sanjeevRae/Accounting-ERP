@@ -31,6 +31,25 @@
   text-align: right;
   font-weight: 600;
 }
+.matchList {
+  max-height: 205px;
+  overflow-y: auto;
+  margin: 12px 0;
+}
+label.matchRow {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.matchRow input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+}
 .financeTiles {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -892,6 +911,55 @@ dialog {
 }
 dialog.wide {
   width: min(820px, 96vw);
+}
+.migration details {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 10px 0;
+  padding: 13px;
+  overflow-wrap: anywhere;
+}
+.migration summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.migration summary small {
+  margin-left: 12px;
+  font-weight: 400;
+  color: var(--green);
+}
+.migration input[type="file"] {
+  padding: 8px;
+  height: auto;
+  margin-bottom: 8px;
+}
+.migration .fields,
+.migration .notice {
+  margin: 12px 0;
+}
+.migration .notice {
+  background: var(--surface);
+  border-radius: 9px;
+  padding: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.migration select,
+.migration input {
+  min-width: 0;
+  width: 100%;
+}
+.migration label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.migration input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+}
+.migration small {
+  white-space: normal;
 }
 dialog::backdrop {
   background: #14233566;

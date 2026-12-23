@@ -4,9 +4,12 @@
 
 ## What was exercised
 
+The latest [capability review](product-gap-map.md) includes the migration and grouped bank reconciliation release. The table also retains earlier operational checks. Re-run those checks against the target installation before launch.
+
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 47 backend tests, two Chromium workflows and a 10,000-voucher ledger benchmark run on each of SQLite and PostgreSQL. See the [accounting review](accounting-review.md). |
+| Functional tests | 62 tests per database engine on SQLite and PostgreSQL, including three Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
+| Migration and treasury | Tested conversion of synthetic Excel and Tally contact XML, preview, approval, rollback, retry, opening offsets, asset disposal, tax carry-forward, grouped matching, finance reports and mobile cutover. Real vendor exports need separate verification. |
 | Account books | Tested account isolation, running balances spanning pages, multiple banks, clearance by date, inclusive tax and notes, rate dates, fractional delivery rounding, write-offs and withholding recovery. The demo day book balanced and the VAT reconciliation difference was zero. |
 | Accounting | Verified profit and loss transfers, subsequent fiscal years, stale close rejection, manual journal review, month-end schedules, customer limits, VAT and TDS settlement, delayed clearance, batch payroll rollback and split fulfillment. |
 | Frontend | Tested opening journal validation, SKU entry, salary selection, treasury, schedules, credit limits, statements and reconciliation. Checked a 390 px mobile viewport for horizontal page overflow and compressed tabs. |

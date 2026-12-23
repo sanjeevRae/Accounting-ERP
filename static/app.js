@@ -195,6 +195,12 @@ async function refresh() {
     S.open = S.docs.filter(
       (d) => !d.reversed && ["sale", "purchase"].includes(d.kind) && d.balance,
     );
+    S.outstanding = new Map();
+    for (const d of S.open)
+      S.outstanding.set(d.party, (S.outstanding.get(d.party) || 0) + d.balance);
+    S.balances = new Map();
+    for (const e of S.entries)
+      S.balances.set(e.code, (S.balances.get(e.code) || 0) + e.amount);
     S.write = S.role !== "Viewer";
     rangeFrom ||= S.fy;
     rangeTo ||= S.today;
@@ -431,7 +437,8 @@ const status = (d) =>
             ? badge("Overdue", "red")
             : badge(d.balance < d.total ? "Partial" : "Unpaid", "amber")
         : badge(
-            ["pos", "expense", "payroll", "asset"].includes(d.kind)
+            !d.data.opening &&
+              ["pos", "expense", "payroll", "asset"].includes(d.kind)
               ? "Paid"
               : "Posted",
           );
@@ -449,10 +456,7 @@ function documents(docs) {
   );
 }
 function openBalance(p) {
-  return sum(
-    S.open.filter((d) => d.party === p.id),
-    (d) => d.balance,
-  );
+  return S.outstanding.get(p.id) || 0;
 }
 function itemStock(p) {
   return S.stockIndex.get(p.id) || [];
@@ -608,37 +612,8 @@ function report() {
       )
     );
   }
-  if (tab === "Cash flow") {
-    const liquid = (e) => S.a[e.account].book;
-    const byVoucher = new Map();
-    for (const e of during.filter(liquid)) {
-      byVoucher.set(e.doc.id, (byVoucher.get(e.doc.id) || 0) + e.amount);
-    }
-    const list = Array.from(byVoucher.values(), (amount) => ({ amount }));
-    return table(
-      ["Cash & bank movements", "NPR"],
-      [
-        [
-          "",
-          "Opening balance",
-          money(
-            sum(
-              rows.filter((e) => liquid(e) && e.doc.day < rangeFrom),
-              (e) => e.amount,
-            ),
-          ),
-        ],
-        ["", "Inflows", money(sum(list, (e) => Math.max(0, e.amount)))],
-        ["", "Outflows", money(sum(list, (e) => Math.min(0, e.amount)))],
-        ["", "Net movement", money(sum(list, (e) => e.amount))],
-        [
-          "",
-          "Closing balance",
-          money(sum(rows.filter(liquid), (e) => e.amount)),
-        ],
-      ],
-    );
-  }
+  if (tab === "Cash flow") return cashFlowReport(rows);
+  if (tab === "Cash forecast") return forecastReport(rows);
   if (tab === "Statements") return partyStatement(rows);
   if (tab === "Reconciliation") return reconciliationReport(rows);
   if (tab === "Account movements") return movementReport(rows);
@@ -878,11 +853,12 @@ function workspace() {
                       x.data.asset === d.id &&
                       !x.reversed,
                   );
-                  const value = sum(payments, (x) => x.total);
+                  const value =
+                    sum(payments, (x) => x.total) + (d.data.accumulated || 0);
                   return [
                     "doc:" + d.id,
                     esc(d.memo),
-                    d.day,
+                    d.data.acquired || d.day,
                     money(d.total),
                     money(value),
                     money(d.total - value),
@@ -951,6 +927,7 @@ function workspace() {
       "Balance sheet",
       "General ledger",
       "Cash flow",
+      "Cash forecast",
       "VAT & TDS",
       "Aging",
       "Aging bands",
@@ -961,6 +938,7 @@ function workspace() {
     ]);
     search = false;
     const asOf = [
+      "Cash forecast",
       "Trial balance",
       "Balance sheet",
       "Aging",
@@ -1007,6 +985,7 @@ function settingsPage() {
           )
         : ""
     }
+ ${owner && !S.demo ? "<hr><h2>Move to Khata</h2><p>Bring in contacts, items and reconciled opening balances from a spreadsheet export.</p>" + button("Import data", "migrate", "file-input") : ""}
  <hr><h2>Sign-in security</h2><p>${S.mfa ? "Authenticator enabled" : S.demo ? "Authenticator setup is disabled for shared demo accounts." : "Add a second step to password sign-in."}</p>${!S.demo && !S.mfa ? button("Set up authenticator", "new:begin_mfa", "shield") : ""}
  <hr><h2>Accounting period</h2><p>FY ${S.fyLabel} · ${S.fy} – ${S.end} · ${S.company.lock ? "Locked through " + S.company.lock : "Open"}</p>${owner ? button("Lock period", "new:lock", "lock") : ""}<hr>
  ${
@@ -1084,7 +1063,7 @@ function detail(id) {
  }
  <p>Created by ${esc(d.author)} ${d.reversed ? " · Reversed by " + S.d[d.reversed].number : ""}</p></div>
  ${extras(d)}
- <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!["payroll", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.migration && !["payroll", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,
@@ -1145,6 +1124,9 @@ function go(dest, el) {
     return;
   }
   switch (key) {
+    case "migrate":
+      migrationWizard().catch((e) => toast(e.message));
+      break;
     case "bookPage":
       bookOffset = Number(arg);
       render();

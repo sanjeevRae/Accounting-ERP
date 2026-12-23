@@ -16,6 +16,35 @@ from .registers import PAGE_SIZE, account_book
 
 
 class RegisterBenchmark(TestCase):
+    def test_bulk_import(self):
+        from uuid import uuid4
+
+        from django.test.utils import CaptureQueriesContext
+
+        from .cutover import preview
+        from .engine import execute
+
+        user = User.objects.create_user("import-test")
+        company = create_company(user, {"name": "Import test"})
+        member = company.membership_set.get()
+        csv = "name,kind\n" + "".join(f"Store {i},customer\n" for i in range(5000))
+        data = dict(source="Spreadsheet", day=str(localdate()), files={"contacts": {"text": csv}})
+        begin = perf_counter()
+        with CaptureQueriesContext(connection) as queries:
+            review = preview(member, data)
+            self.assertEqual(review["counts"], {"contacts": 5000})
+            execute(
+                user,
+                company.pk,
+                dict(data, action="import_commit", key=str(uuid4()), ticket=review["ticket"]),
+            )
+        elapsed = perf_counter() - begin
+        self.assertEqual(company.party_set.count(), 5000)
+        self.assertLess(len(queries), 75)
+        print(
+            f"{connection.vendor} 5000 contacts · preview and commit {elapsed:.2f}s · {len(queries)} queries"
+        )
+
     def test_book_pages(self):
         end = localdate()
         start = end - timedelta(days=364)

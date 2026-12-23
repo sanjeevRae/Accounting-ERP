@@ -4,6 +4,8 @@ Use sample data until the accountant, security and operational checks in [the ro
 
 ## Opening balances
 
+For a reconciled opening in a new company, follow the [guided import](migration.md). This accepts previous asset depreciation, open items, tax balances and stock together. The steps below describe the manual alternative. Do not repeat an imported opening manually.
+
 1. Add customers, suppliers, items and any additional accounts. Agree on a cutover date and signed trial balance.
 2. In **Finance desk → Opening balances**, record each outstanding invoice or bill with its original reference. Record initial stock at each location before further stock movements. Both workflows use account 3300 as an offset.
 3. Use **Load opening journal** to paste the remaining balance sheet lines, including the exact amount needed to clear 3300. This example covers a business with only bank funds and capital.
@@ -33,6 +35,14 @@ See [Books & tax](accounting-review.md) for additional bank accounts, book and s
 Use **Accounting → Add account** to create a prepaid asset or deferred revenue liability if needed. Record the original payment or receipt separately. For example, debit a prepaid asset and credit bank for NPR 12,000 of prepaid rent. Under **Schedules**, set 12 months, total 12,000, debit rent and credit the prepaid asset. For deferred income, debit the deferral liability and credit income as it is earned.
 
 An owner posts each due installment manually. Dates follow the first AD posting date, capped to the last available day in shorter months. Rounding differences are distributed across installments. Stop ends all future postings. Correct the latest installment on its original date before stopping or locking its period.
+
+## Bank deposits and cash planning
+
+In **Operations → Bank matches**, use **Match** for one equal amount or **Group** for split payments and combined deposits. Select up to 100 rows per side. Statement lines must have the same bank, date and sign. Ledger entries must be uncleared on that bank, have the same sign and be dated by the statement date. The signed amounts must agree to the paisa. Every entry clears on the selected date. **Unmatch group** releases all linked records together while the date remains open. Record any associated bank fee separately before matching.
+
+**Reports → Cash flow** nets internal transfers and shows operating receipts and payments, asset purchases and disposals under investing, and loan principal, capital and drawings under financing. Loan interest is operating. Reversals follow the original classification on the reversal date. Imported balances and manual journals are separate so the reviewer can reconcile movements to the cash and bank books. Review the classifications before using this management report in statutory statements.
+
+**Reports → Cash forecast** starts with cash and bank book balances at the end of the selected date. Each of the following 13 weeks assumes full collection and payment of amounts still open on their due dates. Past-due and later obligations appear separately. The funding gap is the negative portion of the lowest projected week-end or starting balance. Review actual collection risk, current arrears, wages, tax, planned spending and financing separately.
 
 ## Review and close
 

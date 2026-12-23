@@ -51,7 +51,7 @@ def snapshot(c, day):
         "Post or stop overdue schedules before closing.",
     )
     require(
-        not c.statement_set.filter(day__lte=day, entry=None).exists(),
+        not c.statement_set.filter(day__lte=day, entry=None, match_group=None).exists(),
         "Match statement lines before closing.",
     )
     require(
