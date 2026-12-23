@@ -99,9 +99,39 @@ def exercise():
             return None
 
     assert race(post_due).count(None) == 3
+    from datetime import timedelta
+
+    loan = dispatch(
+        action="loan",
+        lender="Example",
+        reference="L-1",
+        memo="Test",
+        day=str(localdate() - timedelta(days=1)),
+        first_due=str(localdate()),
+        months="2",
+        annual_rate="12",
+        method="emi",
+        amount="100",
+    )["doc"]
+
+    def repay_once(_):
+        try:
+            return dispatch(
+                action="loan_payment",
+                loan=loan,
+                installment=1,
+                memo="First installment",
+                account="5900",
+            )["doc"]
+        except ValueError as e:
+            if "Installment changed" not in str(e):
+                raise
+            return None
+
+    assert race(repay_once).count(None) == 3
     call_command("verify_books")
     print(
-        "Concurrent numbering, overpayment protection, retries, credit limits and schedules passed."
+        "Concurrent numbering, settlement, retries, credit limits, schedules and loan payments passed."
     )
 
 

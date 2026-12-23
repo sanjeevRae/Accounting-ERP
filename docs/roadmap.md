@@ -22,6 +22,8 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [x] Report VAT against the ledger, purchases, sales, withholding, project results, financial ratios and stock movements by location.
 - [x] Map Excel and delimited exports, convert a subset of Tally contact XML, verify supporting balances, apply reviewer policy and post an atomic opening with receipt.
 - [x] Match multiple same-day bank statement lines and ledger entries, classify cash movements and show a 13-week due-date forecast.
+- [x] Track fixed-rate loans individually, preview EMI and equal-principal schedules, split payments into interest and principal and forecast upcoming installments.
+- [ ] Support variable-rate loans, prepayment, partial settlement, interest accruals and refinancing.
 
 ## Implemented in the pilot
 

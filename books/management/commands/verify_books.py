@@ -116,6 +116,9 @@ class Command(BaseCommand):
                 .order_by("day", "id")
             )
             reversed_ids = {d.reversal_of_id for d in docs if d.reversal_of_id}
+            loans = {}
+            principal = Counter()
+            installments = Counter()
             verify_bank(c, docs)
             gl = Counter()
             expected = Counter()
@@ -141,6 +144,35 @@ class Command(BaseCommand):
                     check(quantities[key] or not values[key], at)
                 if d.pk in reversed_ids:
                     continue
+                if d.kind == "loan":
+                    code = d.data["ledger"]
+                    check(code.startswith("LN") and code not in loans, at)
+                    loans[code] = d
+                    principal[code] = d.total
+                    check(len(d.data["dues"]) == d.data["months"], at)
+                    check(sum(e.amount for e in entries if e.account.code == code) == -d.total, at)
+                elif d.kind == "loan_payment":
+                    code = d.data["ledger"]
+                    loan = loans.get(code)
+                    check(loan and loan.pk == d.data["loan"], at)
+                    installments[code] += 1
+                    expected_interest = round_ratio(
+                        principal[code] * loan.data["annual_rate"], 120000
+                    )
+                    portion = sum(e.amount for e in entries if e.account.code == code)
+                    expense = sum(e.amount for e in entries if e.account.kind == "Expense")
+                    check(installments[code] == d.data["installment"] <= loan.data["months"], at)
+                    due, payment = loan.data["dues"][installments[code] - 1]
+                    check(due == d.data["scheduled_due"] <= str(d.day) and d.total == payment, at)
+                    check(0 < portion == d.data["principal"] <= principal[code], at)
+                    check(
+                        expense == expected_interest == d.data["interest"]
+                        and portion + expense == d.total,
+                        at,
+                    )
+                    principal[code] -= portion
+                    check(principal[code] == d.data["remaining"], at)
+                    check((principal[code] == 0) == (installments[code] == loan.data["months"]), at)
                 if d.kind == "journal" and d.data.get("migration"):
                     for code, value in d.data["opening_tax"].items():
                         check(sum(e.amount for e in entries if e.account.code == code) == value, at)
@@ -192,6 +224,9 @@ class Command(BaseCommand):
             expected["1100"] = sum(outstanding[d.pk] for d in docs if d.kind == "sale")
             expected["2000"] = -sum(outstanding[d.pk] for d in docs if d.kind == "purchase")
             expected["1200"] = sum(values.values())
+            for code, net in gl.items():
+                if code.startswith("LN"):
+                    check(-net == principal[code], f"company {c.pk}, loan principal {code}")
             for code in ("1100", "2000", "1200", "1300", "2100", "2400", "1400", "1500", "1510"):
                 check(gl[code] == expected[code], f"company {c.pk}, account {code}")
             self.stdout.write(f"Company {c.pk}: {len(docs)} documents reconciled.")

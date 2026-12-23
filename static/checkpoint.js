@@ -13,19 +13,8 @@ const checkpoints = (() => {
     budget: "Budget",
     account: "Account",
   };
-  const exclude = new Set([
-    "evidence",
-    "begin_mfa",
-    "confirm_mfa",
-    "review",
-    "policy",
-    "stage",
-    "match",
-    "unmatch",
-    "reversal",
-    "writeoff",
-    "depreciation",
-  ]);
+  // Use the server's role-specific allowlist for both capture and recovery.
+  let supported = new Set();
   const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/;
   let prefix = "",
     key,
@@ -183,7 +172,7 @@ const checkpoints = (() => {
       !modal.open ||
       !f ||
       !S.company ||
-      exclude.has(f.dataset.type) ||
+      !supported.has(f.dataset.type) ||
       !Object.hasOwn(labels, f.dataset.type)
     )
       return;
@@ -307,7 +296,7 @@ const checkpoints = (() => {
       d &&
       uuid.test(d.key) &&
       Object.hasOwn(labels, d.kind) &&
-      !exclude.has(d.kind) &&
+      supported.has(d.kind) &&
       (!d.id || /^\d+$/.test(d.id)) &&
       Array.isArray(d.rows) &&
       d.fields
@@ -326,6 +315,7 @@ const checkpoints = (() => {
     if (!S.company) return;
     ready = false;
     prefix = "khata.v1." + S.scope + ".";
+    supported = new Set(S.draftKinds);
     drafts.clear();
     for (const d of S.drafts.filter(valid)) drafts.set(d.key, d);
     let place = S.workspace;

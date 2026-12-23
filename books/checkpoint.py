@@ -13,6 +13,7 @@ from .engine import field, require
 from .models import Company, Draft, Event, Membership
 
 DRAFTS = {
+    "loan",
     "funds",
     "tax_payment",
     "sale",
@@ -77,6 +78,7 @@ def available(m):
         records.append(json.loads(cipher.decrypt(bytes(d.encrypted))))
     return dict(
         drafts=records,
+        draftKinds=sorted(allowed(m)),
         workspace=m.workspace,
         deviceKey=device_key(m),
         scope=f"{m.user_id}-{m.company_id}-{m.pk}-{m.role}",

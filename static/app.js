@@ -1037,6 +1037,8 @@ function detail(id) {
  ${d.data.tds ? `<p>Withheld ${fmt(d.data.tds)} · Net paid ${fmt(d.data.actual ?? d.total - d.data.tds)}</p>` : ""}
  ${d.kind === "tax_payment" ? `<p>${esc(d.data.purpose)} · ${d.data.purpose === "VAT" ? "Input VAT applied NPR " + fmt(d.data.offset) + " · " : ""}${d.data.purpose === "TDS recovery" ? "Received" : "Paid"} NPR ${fmt(d.data.paid)}</p>` : ""}
  ${d.kind === "funds" ? `<p>${esc(d.data.purpose)}${d.data.principal ? " · Principal " + fmt(d.data.principal) + " · Interest " + fmt(d.data.interest) : ""}</p>` : ""}
+ ${d.kind === "loan" ? `<p>${esc(d.data.lender)} · ${d.data.months} months · ${d.data.annual_rate / 100}% per year</p>${!d.reversed ? button("View schedule", "loanPlan:" + d.id) : ""}` : ""}
+ ${d.kind === "loan_payment" ? `<p>Installment ${d.data.installment} · Principal ${fmt(d.data.principal)} · Interest ${fmt(d.data.interest)} · Principal remaining ${fmt(d.data.remaining)}</p>` : ""}
  ${
    d.kind === "year_end"
      ? `<p>Net result transferred to retained earnings · NPR ${fmt(
@@ -1124,6 +1126,12 @@ function go(dest, el) {
     return;
   }
   switch (key) {
+    case "loanPlan":
+      showLoan(arg).catch((e) => toast(e.message));
+      break;
+    case "loanCSV":
+      download($("#loanRows"));
+      break;
     case "migrate":
       migrationWizard().catch((e) => toast(e.message));
       break;

@@ -86,7 +86,12 @@ const controls = [
 ];
 const accounts = (kind) =>
   S.accounts
-    .filter((a) => !controls.includes(a.code) && (!kind || a.kind === kind))
+    .filter(
+      (a) =>
+        !a.code.startsWith("LN") &&
+        !controls.includes(a.code) &&
+        (!kind || a.kind === kind),
+    )
     .map((a) => [a.code, a.code + " · " + a.name]);
 const yn = [
   ["yes", "Yes"],

@@ -41,6 +41,7 @@ function loadOpening() {
       !a ||
       seen.has(code) ||
       controls.includes(code) ||
+      code.startsWith("LN") ||
       !["Asset", "Liability", "Equity"].includes(a.kind)
     ) {
       error.textContent =
@@ -188,6 +189,8 @@ document.addEventListener("input", (e) => {
   else salaryTotal();
 });
 const financeTitles = {
+  loan: "Receive term loan",
+  loan_payment: "Record loan installment",
   writeoff: "Write off outstanding balance",
   pay_run: "Run monthly payroll",
   funds: "Funds transfer",
@@ -200,12 +203,16 @@ const financeTitles = {
   credit_limit: "Customer credit limit",
 };
 Object.assign(kinds, {
+  loan: "Term loan",
+  loan_payment: "Loan installment",
   writeoff: "Balance write-off",
   funds: "Funds transfer",
   year_end: "Fiscal close",
   tax_payment: "Tax settlement",
 });
 Object.assign(glyphs, {
+  loan: "landmark",
+  loan_payment: "calendar-check",
   writeoff: "file-minus",
   funds: "arrow-left-right",
   year_end: "lock",
@@ -220,6 +227,7 @@ const customerLimit = (p) =>
 function financeView() {
   const tabs = [
     "Treasury",
+    "Loans",
     "Journals",
     "Schedules",
     "Credit limits",
@@ -236,7 +244,7 @@ function financeView() {
     `<button type="button" data-go="${dest}" class="financeTile"><span>${icon(i)}${title}</span><strong>${value}</strong><small>${desc}</small></button>`;
   const cards = `<section class="financeTiles">
   ${tile("Available funds", fmt(sum(S.entries, (e) => (S.a[e.account].book ? e.amount : 0))), "Cash and bank · NPR", "banking", "wallet")}
-  ${tile("Loan balance", fmt(-glBalance("2300")), "Principal · NPR", "ledger:2300", "landmark")}
+  ${tile("Loan balance", fmt(-glBalance("2300") + termPrincipal()), "Principal · NPR", "tab:Loans", "landmark")}
   ${tile("Due schedules", due.length, "Awaiting posting", "tab:Schedules", "calendar-days")}
   ${tile("Book lock", S.company.lock ? pretty(S.company.lock) : "Open", S.company.lock ? "Locked through this date" : "No periods locked", "tab:Closing", "lock")}
   </section>`;
@@ -268,6 +276,11 @@ function financeView() {
       '</div><div class="bar">Latest 40 cash and bank entries · ' +
       button("Full register", "banking", "", "link") +
       "</div>";
+  } else if (tab === "Loans") {
+    intro =
+      "Fixed-rate monthly loans · Open a loan to review installments or record payment.";
+    actions = create("loan", "Receive term loan");
+    body = loanRegister();
   } else if (tab === "Journals") {
     intro = S.reviewJournals
       ? "A second user must approve each manual journal."
@@ -494,6 +507,7 @@ function financeDialog(kind, body, submit, wide = false) {
   );
 }
 function financeForm(kind, id) {
+  if (kind === "loan") return loanForm();
   if (kind === "writeoff") {
     const bill = S.d[id],
       customer = bill.kind === "sale";
@@ -629,8 +643,8 @@ function financeForm(kind, id) {
           ["Deposit", "Deposit cash into bank"],
           ["Withdrawal", "Withdraw bank funds to cash"],
           ["Transfer", "Transfer between accounts"],
-          ["Borrow", "Receive loan"],
-          ["Repay", "Repay loan"],
+          ["Borrow", "Receive pooled loan (2300)"],
+          ["Repay", "Repay pooled loan (2300)"],
           ["Capital", "Owner investment"],
           ["Drawings", "Owner withdrawal"],
         ],
@@ -767,7 +781,7 @@ function cashFlowReport(rows) {
       ]);
     } else if (["asset", "disposal"].includes(original.kind))
       add("Investing", amount);
-    else if (original.kind === "funds") {
+    else if (["funds", "loan", "loan_payment"].includes(original.kind)) {
       const interest = (original.data.interest || 0) * (doc.original ? 1 : -1);
       add("Financing", amount - interest);
       add("Operating", interest);
@@ -807,36 +821,48 @@ function cashFlowReport(rows) {
 function forecastReport(rows) {
   let balance = sum(rows, (e) => (S.a[e.account].book ? e.amount : 0));
   const opening = balance;
-  const weeks = Array.from({ length: 13 }, () => [0, 0]);
+  const weeks = Array.from({ length: 13 }, () => [0, 0, 0]);
   const applied = new Map(),
-    later = [0, 0],
-    overdue = [0, 0];
+    paid = new Map(),
+    later = [0, 0, 0],
+    overdue = [0, 0, 0];
   const live = S.docs.filter(
     (d) => d.day <= rangeTo && !(S.d[d.reversed]?.day <= rangeTo),
   );
-  for (const d of live)
+  for (const d of live) {
+    if (d.kind === "loan_payment")
+      paid.set(d.data.loan, (paid.get(d.data.loan) || 0) + 1);
     for (const a of d.allocations)
       applied.set(a.invoice, (applied.get(a.invoice) || 0) + a.amount);
+  }
+  const bucketFor = (due) => {
+    const days = (date(due) - date(rangeTo)) / 86400000;
+    return days <= 0
+      ? overdue
+      : days > 91
+        ? later
+        : weeks[Math.floor((days - 1) / 7)];
+  };
   for (const d of live) {
-    if (!["sale", "purchase"].includes(d.kind)) continue;
-    const days = (date(d.due) - date(rangeTo)) / 86400000;
-    const bucket =
-      days <= 0
-        ? overdue
-        : days > 91
-          ? later
-          : weeks[Math.floor((days - 1) / 7)];
-    bucket[d.kind === "sale" ? 0 : 1] += d.total - (applied.get(d.id) || 0);
+    if (d.kind === "loan") {
+      for (const [due, value] of d.data.dues.slice(paid.get(d.id) || 0))
+        bucketFor(due)[2] += value;
+    } else if (["sale", "purchase"].includes(d.kind)) {
+      bucketFor(d.due)[d.kind === "sale" ? 0 : 1] +=
+        d.total - (applied.get(d.id) || 0);
+    }
   }
   let lowest = balance;
-  const lines = weeks.map(([income, out], i) => {
+  const lines = weeks.map(([income, bills, loans], i) => {
+    const out = bills + loans;
     balance += income - out;
     lowest = Math.min(lowest, balance);
     return [
       "",
       shift(rangeTo, i * 7 + 1) + " – " + shift(rangeTo, (i + 1) * 7),
       money(income),
-      money(out),
+      money(bills),
+      money(loans),
       money(income - out),
       money(balance),
       balance < 0 ? badge("Shortfall", "red") : "",
@@ -849,12 +875,13 @@ function forecastReport(rows) {
       ["Lowest balance", lowest],
       ["Funding gap", Math.max(0, -lowest)],
     ]) +
-    '<p class="bar">Only future invoice and bill due dates are projected, assuming full settlement. Due or overdue balances are shown separately. Future expenses, wages, tax, financing and new sales are excluded.</p>' +
+    '<p class="bar">Assumes full settlement of future invoices, bills and scheduled term loan payments. Amounts already due appear separately. Other future costs, new sales and pooled loans are excluded.</p>' +
     table(
       [
         "Week (AD)",
         "Receipts",
-        "Payments",
+        "Supplier bills",
+        "Term loans",
         "Net change",
         "Closing funds",
         "Status",
@@ -862,7 +889,7 @@ function forecastReport(rows) {
       lines,
     ) +
     table(
-      ["Outside projection", "Receivables", "Payables"],
+      ["Outside projection", "Receivables", "Payables", "Term loans"],
       [
         ["", "Due through " + rangeTo, ...overdue.map((v) => money(v))],
         ["", "After week 13", ...later.map((v) => money(v))],

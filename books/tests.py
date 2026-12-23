@@ -12,6 +12,115 @@ from .models import Document, Entry, Event, Membership, Movement
 
 
 class PostingTests(TestCase):
+    def loan_terms(self, **changes):
+        return {
+            "lender": "Nepal Test Bank",
+            "reference": "N-123",
+            "memo": "Term financing",
+            "day": "2024-01-05",
+            "first_due": "2024-01-31",
+            "amount": "1000",
+            "annual_rate": "12",
+            "method": "equal_principal",
+            "months": "3",
+            **changes,
+        }
+
+    def test_loan_schedule_rounding_and_controls(self):
+        from .loans import schedule
+
+        terms = self.loan_terms()
+        preview = schedule(self.c, terms)
+        self.assertFalse(self.c.document_set.exists())
+        self.assertEqual(
+            [r["due"] for r in preview["rows"]], ["2024-01-31", "2024-02-29", "2024-03-31"]
+        )
+        self.assertEqual([r["principal"] for r in preview["rows"]], [33333, 33334, 33333])
+        self.assertEqual([r["interest"] for r in preview["rows"]], [1000, 667, 333])
+        loan = self.do("loan", **terms)
+        code = loan.data["ledger"]
+        self.assertEqual(self.balance(code), -100000)
+        self.assertEqual(self.balance("2300"), 0)
+        with self.assertRaisesRegex(ValueError, "already in use"):
+            self.do("loan", **self.loan_terms(reference="n-123"))
+        with self.assertRaisesRegex(ValueError, "control"):
+            self.do(
+                "journal",
+                memo="No",
+                lines=[dict(account=code, debit=1), dict(account="1010", credit=1)],
+            )
+        with self.assertRaisesRegex(ValueError, "control"):
+            self.do(
+                "schedule", debit=code, credit="1010", total=1, months=1, start=self.day, memo="No"
+            )
+        with self.assertRaises(ValueError):
+            self.do("funds", purpose="Repay", memo="Pooled", amount=1)
+        payment = dict(loan=loan.id, installment=1, account="5900", memo="Servicing")
+        with self.assertRaisesRegex(ValueError, "due date"):
+            self.do("loan_payment", **payment, day="2024-01-30")
+        first = self.do("loan_payment", **payment)
+        self.assertEqual(first.total, 34333)
+        self.assertEqual(self.balance(code), -66667)
+        with self.assertRaisesRegex(ValueError, "Installment changed"):
+            self.do("loan_payment", **payment)
+        with self.assertRaisesRegex(ValueError, "payments first"):
+            self.reverse(loan)
+        second = self.do("loan_payment", **{**payment, "installment": 2})
+        with self.assertRaisesRegex(ValueError, "latest loan"):
+            self.reverse(first)
+        self.reverse(second)
+        self.assertEqual(self.balance(code), -66667)
+        for n in (2, 3):
+            self.do("loan_payment", **{**payment, "installment": n})
+        self.assertEqual(self.balance(code), 0)
+        self.assertEqual(self.balance("5900"), 2000)
+        self.assertEqual(self.balance("1010"), -2000)
+        self.reconcile()
+
+    def test_loan_emi_and_isolation(self):
+        from .loans import schedule
+
+        rows = schedule(self.c, self.loan_terms(method="emi", months="12"))["rows"]
+        self.assertEqual(rows[0]["payment"], 8885)
+        self.assertEqual(sum(r["principal"] for r in rows), 100000)
+        self.assertEqual(rows[-1]["remaining"], 0)
+        zero = schedule(self.c, self.loan_terms(annual_rate="0", method="emi"))
+        self.assertEqual(zero["interest"], 0)
+        loan = self.do("loan", **self.loan_terms())
+        other = create_company(self.user, dict(name="Another"))
+        with self.assertRaises(ValueError):
+            schedule(other, dict(loan=loan.id))
+        with self.assertRaises(ValueError):
+            execute(
+                self.user,
+                other.id,
+                dict(
+                    key=str(uuid4()),
+                    action="loan_payment",
+                    day=self.day,
+                    loan=loan.id,
+                    installment=1,
+                    account="5900",
+                    memo="Servicing",
+                ),
+            )
+        self.reverse(loan)
+        self.assertEqual(self.balance(loan.data["ledger"]), 0)
+        self.reconcile()
+
+    def test_loan_invalid_terms(self):
+        for fields in [
+            dict(months="0"),
+            dict(months="361"),
+            dict(annual_rate="100.01"),
+            dict(first_due="2024-01-04"),
+            dict(amount="0.02"),
+            dict(method="other"),
+        ]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.do("loan", **self.loan_terms(**fields))
+        self.assertFalse(self.c.account_set.filter(code__startswith="LN").exists())
+
     def test_independent_recalculation_rejects_changed_rate(self):
         from django.core.management import CommandError
 
@@ -100,6 +209,20 @@ class PostingTests(TestCase):
             self.client.post("/api/", payload, content_type="application/json").json()["count"], 80
         )
         other = create_company(User.objects.create_user("otherbook"), dict(name="Other"))
+        # Even an inconsistent imported foreign key must never reveal another
+        # company's voucher or add its amount to the account totals.
+        foreign = other.document_set.create(
+            author=other.membership_set.get().user,
+            kind="journal",
+            number="OTHER",
+            total=5000,
+            day=self.day,
+        )
+        Entry.objects.create(
+            account=self.c.account_set.get(code="1010"), document=foreign, amount=5000
+        )
+        scoped = account_book(m, {**query, "through": foreign.pk})
+        self.assertEqual((scoped["count"], scoped["closing"]), (81, 8900))
         payload["cid"] = other.pk
         self.assertEqual(
             self.client.post("/api/", payload, content_type="application/json").status_code, 400
@@ -943,7 +1066,11 @@ class PostingTests(TestCase):
             )
 
         self.client.force_login(self.user)
-        scope = api("state").json()["scope"]
+        initial = api("state").json()
+        self.assertIn("loan", initial["draftKinds"])
+        self.assertNotIn("group_match", initial["draftKinds"])
+        self.assertNotIn("loan_payment", initial["draftKinds"])
+        scope = initial["scope"]
         key = str(uuid4())
         payload = dict(
             scope=scope,

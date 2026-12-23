@@ -9,6 +9,62 @@ from playwright.sync_api import expect, sync_playwright
 
 @override_settings(DEMO=False, PRODUCTION=False)
 class BrowserTests(StaticLiveServerTestCase):
+    def test_term_loans(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(10000)
+            page.goto(self.live_server_url)
+
+            def click(dest):
+                page.locator(f'[data-go="{dest}"]:visible').first.click()
+
+            click("auth:register")
+            page.fill("[name=username]", "loans")
+            page.fill("[name=password]", "Example-Secret-739!")
+            page.fill("[name=name]", "Loan test")
+            page.locator("form button.primary").click()
+            click("finance")
+            click("tab:Loans")
+            click("new:loan")
+            for key, value in dict(
+                lender="Bank A",
+                reference="AGR-01",
+                day="2024-01-01",
+                amount="1200",
+                annual_rate="12",
+                months="12",
+                first_due="2024-02-01",
+                memo="Working capital",
+            ).items():
+                page.fill(f"[name={key}]", value)
+            page.select_option("[name=method]", "equal_principal")
+            page.click("#previewLoan")
+            expect(page.locator("#loanPreview tbody tr").first).to_contain_text("112.00")
+            page.locator("form button.primary").click()
+            page.get_by_text("View schedule", exact=True).click()
+            page.click("#payLoan")
+            expect(page.locator("dialog")).to_contain_text("NPR 112.00")
+            page.locator("form button.primary").click()
+            expect(page.locator("dialog")).to_contain_text("Principal remaining 1,100.00")
+            click("close")
+            expect(page.locator(".sheet")).to_contain_text("1 / 12")
+            click("reports")
+            click("tab:Cash flow")
+            page.fill("#from", "2024-01-01")
+            page.locator("#from").blur()
+            expect(page.locator("tr").filter(has_text="Financing")).to_contain_text("1,100.00")
+            expect(page.locator("tr").filter(has_text="Operating")).to_contain_text("-12.00")
+            click("tab:Cash forecast")
+            page.fill("#to", "2024-01-31")
+            page.locator("#to").blur()
+            expect(page.locator("tbody").first.locator("tr").first).to_contain_text("112.00")
+            expect(page.locator("tbody").first.locator("tr").first).to_contain_text("1,088.00")
+            self.assertFalse(errors)
+            browser.close()
+
     def test_migration(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))
@@ -206,10 +262,12 @@ class BrowserTests(StaticLiveServerTestCase):
             page.get_by_text("Group", exact=True).click()
             wrong = page.locator(".matchRow").filter(has_text="ADV-00001").locator("input")
             wrong.check()
+            expect(page.locator("form .saving")).to_have_count(0)
             expect(page.locator("#matchTotals")).to_contain_text("Difference 40.00")
             expect(page.locator("form button.primary")).to_be_disabled()
             wrong.uncheck()
             page.locator(".matchRow").filter(has_text="REC-00001").locator("input").check()
+            expect(page.locator("form .saving")).to_have_count(0)
             expect(page.locator("#matchTotals")).to_contain_text("Difference 0.00")
             submit()
             page.get_by_text("Unmatch group", exact=True).click()

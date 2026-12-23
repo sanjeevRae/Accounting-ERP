@@ -22,13 +22,23 @@ Use plain amounts without currency symbols. The loader accepts up to 100 lines. 
 
 See [Books & tax](accounting-review.md) for additional bank accounts, book and statement comparisons, write-offs, tax-inclusive prices, withholding calculations and signed registers.
 
-- **Treasury** records deposits, withdrawals, capital, drawings, borrowing and repayments. Loan principal uses one pooled liability account, 2300. For repayments, enter the principal and any interest separately. Choose the interest expense account. Review cash and bank balances independently, including overdrafts.
+- **Treasury** records deposits, withdrawals, capital, drawings and pooled borrowing. Its borrowing and repayment actions continue to use liability account 2300. For pooled repayments, enter principal and interest separately. Use the Loans tab for new fixed-rate loans with individual schedules. Enter each borrowing once.
 - **Tax settlement** records an already determined liability payment. For NPR 13 output VAT and NPR 5.20 eligible input VAT, enter 5.20 applied and 7.80 paid. TDS payable accepts payment only. Enter a reference in the description. The software does not determine tax eligibility, file returns, initiate payments or contact an authority.
 - **Journals → Review policy** lets an owner require a second user for manual journals. Add an accountant first. Pending journals have no ledger impact. Another accountant or the owner can approve or reject them. Rejection requires a reason. Other vouchers and owner-managed schedules use separate controls.
 - **Credit limits** applies to new credit invoices including VAT and order fulfillment. Blank allows unlimited credit. Zero blocks credit sales. Collect or apply advances before issuing another invoice if necessary. Opening invoices and reversals can change exposure independently.
 - In a bill, quotation, sales invoice or POS form, scan an existing SKU with a keyboard scanner that sends Enter. A repeated scan adds one unit. Check the selling or purchase rate before posting.
 - In **Operations → Orders**, choose **Fulfill** and enter the quantity in this delivery. Use zero for skipped items. Each delivery posts its own invoice or bill. Prices remain tied to the reviewed order. Reverse the latest delivery first. Returns use credit or debit notes and do not reopen order quantities.
 - Owners can use **Payroll & assets → Run payroll** for up to 100 employees at a time. Choose the AD salary month first, select unpaid employees, review gross pay and manually calculated withholding, then post. A failure rolls back the whole batch. No bank transfer occurs. The batch selection and confirmation dialogs are not recoverable drafts.
+
+## Individual term loans
+
+1. In **Finance desk → Loans → Receive term loan**, enter the lender, a company-wide unique agreement reference, date received, bank or cash account, amount, annual rate, number of months, first due date, repayment method and description. Choose a first payment after receipt and within one calendar month.
+2. Use **Preview schedule** to compare all installments with the signed agreement before posting. An EMI keeps the payment constant except for the last rounding adjustment. Equal principal divides principal evenly and interest declines with the outstanding balance. A zero rate is supported. Terms can run from 1 to 360 months.
+3. After receiving funds, post once. The transaction debits the selected cash or bank account and credits a new liability ledger such as LN00001. Existing pooled borrowings stay in 2300. Manual journals and journal schedules cannot post to LN ledgers.
+4. Open **Schedule** for due dates, paid vouchers, interest, principal and remaining debt. Export CSV if needed. Record an actual installment on or after its due date, choosing the payment account and interest expense. Each payment debits principal and interest expense and credits the selected cash or bank account. No external bank transfer occurs.
+5. To correct a posting, reverse installments from newest to oldest. A cleared entry must first be uncleared and any related match undone. Period locks still apply. A reversed loan retains its ledger and audit history.
+
+Each installment represents a full month, even for a short first period. The monthly rate equals the nominal annual rate divided by 12. Interest rounds half up to paisa on opening principal. The final installment clears any remaining principal. For NPR 1,200 over 12 months at 12% with equal principal, the first payment is NPR 112 and the second is NPR 111. Dates are anchored to the first due day, capped to the end of shorter months. Interest is recorded on payment. Daily accruals, variable rates, prepayments, partial installments, arrears fees and restructuring require separate treatment. Do not use this schedule when the agreement uses a different basis.
 
 ## Accruals and deferrals
 
@@ -42,7 +52,7 @@ In **Operations → Bank matches**, use **Match** for one equal amount or **Grou
 
 **Reports → Cash flow** nets internal transfers and shows operating receipts and payments, asset purchases and disposals under investing, and loan principal, capital and drawings under financing. Loan interest is operating. Reversals follow the original classification on the reversal date. Imported balances and manual journals are separate so the reviewer can reconcile movements to the cash and bank books. Review the classifications before using this management report in statutory statements.
 
-**Reports → Cash forecast** starts with cash and bank book balances at the end of the selected date. Each of the following 13 weeks assumes full collection and payment of amounts still open on their due dates. Past-due and later obligations appear separately. The funding gap is the negative portion of the lowest projected week-end or starting balance. Review actual collection risk, current arrears, wages, tax, planned spending and financing separately.
+**Reports → Cash forecast** starts with cash and bank book balances at the end of the selected date. Each of the following 13 weeks assumes full settlement of outstanding invoices, supplier bills and scheduled term loan installments on their due dates. Payments due through the selected date and after week 13 appear separately. The funding gap is the negative portion of the lowest projected week-end or starting balance. Review actual collection risk, current arrears, wages, tax, planned spending and pooled loans separately.
 
 ## Review and close
 

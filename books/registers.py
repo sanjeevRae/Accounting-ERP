@@ -1,10 +1,11 @@
 """Bounded account books with a stable posting cutoff across pages."""
 
-from django.db.models import Count, Q, Sum
+from django.db import connection
+from django.db.models import Case, Count, F, OuterRef, Q, Subquery, Sum, When
 from django.utils.timezone import localdate
 
 from .engine import field, read_day, require
-from .models import Entry
+from .models import Document, Entry
 
 PAGE_SIZE = 75
 
@@ -20,10 +21,23 @@ def account_book(membership, data):
     )
     require(type(cutoff) is int and 0 <= cutoff < 2**53, "Invalid posting cutoff.")
     account = company.account_set.get(code=code)
-    entries = Entry.objects.filter(
-        document__company=company, account=account, document_id__lte=cutoff, document__day__lte=end
-    )
-    period = Q(document__day__gte=start)
+    entries = Entry.objects.filter(account=account, document_id__lte=cutoff)
+    if connection.vendor == "postgresql":
+        # After bulk loading a nearly empty company PostgreSQL can estimate one row
+        # and rescan every voucher per entry. Use a primary-key lookup even with
+        # stale statistics. A foreign company's voucher yields a NULL date.
+        # A company predicate in WHERE can choose the non-unique company
+        # index instead. Keep the tenant check in the projected value.
+        posted = Subquery(
+            Document.objects.filter(pk=OuterRef("document_id"))
+            .annotate(scoped_day=Case(When(company=company, then=F("day"))))
+            .values("scoped_day")[:1]
+        )
+    else:
+        entries = entries.filter(document__company=company)
+        posted = F("document__day")
+    entries = entries.annotate(posted=posted).filter(posted__lte=end)
+    period = Q(posted__gte=start)
     bank_totals = (
         {"cleared": Sum("amount", filter=Q(cleared__lte=end), default=0)}
         if account.book == "bank"
@@ -41,14 +55,14 @@ def account_book(membership, data):
     totals["credit"] = -totals["credit"]
     if account.book == "bank":
         totals["uncleared"] = totals["closing"] - totals["cleared"]
-    ordered = entries.filter(period).order_by("document__day", "document_id", "id")
+    ordered = entries.filter(period).order_by("posted", "document_id", "id")
     # Fetch only ledger figures and document IDs. The client already has
     # role-filtered voucher descriptions, including payroll redactions.
     # Near the end of a large account, scan from the tail instead of skipping
     # thousands of ledger entries. Always display chronological order.
     stop = min(totals["count"], offset + PAGE_SIZE)
     tail = totals["count"] - stop
-    fields = ordered.values("document_id", "amount", "id", "document__day")
+    fields = ordered.values("document_id", "amount", "id", "posted")
     if tail < offset:
         rows = list(reversed(list(fields.reverse()[tail : tail + stop - offset])))
     else:
@@ -58,8 +72,8 @@ def account_book(membership, data):
         running = totals["closing"] - sum(r["amount"] for r in rows)
         if tail:
             row = rows[-1]
-            later = Q(document__day__gt=row["document__day"]) | (
-                Q(document__day=row["document__day"])
+            later = Q(posted__gt=row["posted"]) | (
+                Q(posted=row["posted"])
                 & (
                     Q(document_id__gt=row["document_id"])
                     | Q(document_id=row["document_id"], id__gt=row["id"])
@@ -68,8 +82,8 @@ def account_book(membership, data):
             running -= entries.filter(period, later).aggregate(net=Sum("amount", default=0))["net"]
     elif offset:
         row = rows[0]
-        earlier = Q(document__day__lt=row["document__day"]) | (
-            Q(document__day=row["document__day"])
+        earlier = Q(posted__lt=row["posted"]) | (
+            Q(posted=row["posted"])
             & (
                 Q(document_id__lt=row["document_id"])
                 | Q(document_id=row["document_id"], id__lt=row["id"])
@@ -77,7 +91,7 @@ def account_book(membership, data):
         )
         running += entries.filter(period, earlier).aggregate(net=Sum("amount", default=0))["net"]
     for row in rows:
-        del row["id"], row["document__day"]
+        del row["id"], row["posted"]
         running += row["amount"]
         row["balance"] = running
     return dict(**totals, rows=rows, offset=offset, pageSize=PAGE_SIZE)

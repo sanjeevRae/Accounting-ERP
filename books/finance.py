@@ -155,7 +155,9 @@ def schedule_action(c, user, action, data):
         read_day(str(installment_day(day, months - 1)))
         debit, credit = [c.account_set.get(code=field(data, k, 12)) for k in ("debit", "credit")]
         require(
-            debit != credit and not {debit.code, credit.code} & CONTROL,
+            debit != credit
+            and not {debit.code, credit.code} & CONTROL
+            and not any(a.code.startswith("LN") for a in (debit, credit)),
             "Select two different non-control accounts.",
         )
         s = Schedule.objects.create(

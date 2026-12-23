@@ -88,6 +88,8 @@ CONTROL = {
     "5000",
 }
 PREFIX = dict(
+    loan="LN",
+    loan_payment="LPM",
     writeoff="WO",
     year_end="YE",
     tax_payment="TAX",
@@ -272,7 +274,9 @@ def lines(data):
 
 
 def journal_lines(c, data):
-    allowed = set(c.account_set.values_list("code", flat=True)) - CONTROL
+    allowed = (
+        set(c.account_set.exclude(code__startswith="LN").values_list("code", flat=True)) - CONTROL
+    )
     entries = []
     for row in lines(data):
         code = row.get("account")
@@ -358,6 +362,13 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         require(closing, "Review the fiscal closing first.")
         entries = closing
         total = sum(v for k, v in entries if v > 0)
+    elif kind in ("loan", "loan_payment"):
+        from .loans import borrow, repay
+
+        require(memo, "Enter a loan description.")
+        handler = borrow if kind == "loan" else repay
+        entries, total, details = handler(c, accounts, data, day, cash)
+        info.update(details)
     elif kind in ("funds", "tax_payment"):
         from .finance import funds_entries
 
@@ -628,6 +639,10 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
     else:
         original = fetch(Document, c, data.get("original"))
         require(original.kind != "year_end", "A fiscal closing cannot be reversed.")
+        if original.kind in ("loan", "loan_payment"):
+            from .loans import check_reversal
+
+            check_reversal(c, original, day)
         if original.kind == "funds" and original.data.get("purpose") == "Borrow":
             principal = (
                 Entry.objects.filter(
@@ -936,7 +951,9 @@ def execute(user, cid, data):
         message = "Created account " + code + " " + a.name
     elif action == "clear":
         e = Entry.objects.get(document__company=c, account__book="bank", pk=data.get("id"))
-        require(not e.match_group and not hasattr(e, "statement"), "Unmatch the bank statement first.")
+        require(
+            not e.match_group and not hasattr(e, "statement"), "Unmatch the bank statement first."
+        )
         require(
             data.get("expected_cleared", bool(e.cleared)) == bool(e.cleared),
             "Clearance changed. Reload the bank register.",

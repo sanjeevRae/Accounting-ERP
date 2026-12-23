@@ -296,6 +296,14 @@ def api(request):
 
         else:
             require(authorized(request), "Session expired. Reload to sign in.")
+            if action == "loan_schedule":
+                from .loans import schedule
+
+                m = request.user.membership_set.select_related("company").get(
+                    company_id=data["cid"]
+                )
+                require(data.get("loan") or m.role in ("Owner", "Accountant"), "Read-only account.")
+                return JsonResponse(schedule(m.company, data))
             if action in (
                 "import_schema",
                 "import_columns",

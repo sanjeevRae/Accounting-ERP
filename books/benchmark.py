@@ -53,6 +53,10 @@ class RegisterBenchmark(TestCase):
         member = company.membership_set.get()
         bank = company.account_set.get(code="1010")
         capital = company.account_set.get(code="3000")
+        if connection.vendor == "postgresql":
+            # Reproduce a bulk load before autoanalyze gets its next opportunity.
+            with connection.cursor() as cursor:
+                cursor.execute("ANALYZE books_entry, books_document")
         # Isolate the report query from posting and startup costs.
         for batch in range(20):
             records = Document.objects.bulk_create(
