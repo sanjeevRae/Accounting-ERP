@@ -12,6 +12,203 @@ from .models import Document, Entry, Event, Membership, Movement
 
 
 class PostingTests(TestCase):
+    def test_independent_recalculation_rejects_changed_rate(self):
+        from django.core.management import CommandError
+
+        doc = self.buy()
+        doc.data["vat"] = 1200
+        doc.save(update_fields=["data"])
+        with self.assertRaises(CommandError):
+            self.reconcile()
+
+    def test_inclusive_fractional_order(self):
+        reviewer = User.objects.create_user("checker")
+        self.do("member", username=reviewer.username, role="Accountant")
+        order = self.do(
+            "order",
+            party=self.supplier,
+            pricing="inclusive",
+            lines=[dict(product=self.item, qty="2.5", price="1.05")],
+        )["id"]
+        execute(
+            reviewer,
+            self.c.pk,
+            dict(action="review", id=order, key=str(uuid4()), status="Approved"),
+        )
+        one = self.do("fulfill", id=order, reference="A", deliver={str(self.item): "1.25"})
+        two = self.do("fulfill", id=order, reference="B")
+        self.assertEqual(one.total + two.total, 263)
+        self.assertEqual(one.tax + two.tax, 30)
+        self.reconcile()
+
+    def test_bank_books_and_matching(self):
+        self.do("account", code="1020", kind="Asset", book="bank", name="Reserve", group="Deposits")
+        with self.assertRaises(ValueError):
+            self.do("account", code="4400", kind="Income", book="cash", name="Invalid")
+        self.do("funds", purpose="Capital", amount=120, memo="Start")
+        transfer = self.do(
+            "funds", purpose="Transfer", cash="1010", destination="1020", amount=40, memo="Move"
+        )
+        self.assertEqual(self.balance("1010"), 8000)
+        self.assertEqual(self.balance("1020"), 4000)
+        for bank in ("1010", "1020"):
+            self.do("statement", bank=bank, csv=f"date,reference,amount\n{self.day},R1,40")
+        e = transfer.entries.get(account__code="1020")
+        with self.assertRaises(ObjectDoesNotExist):
+            self.do("match", id=self.c.statement_set.get(bank="1010").pk, entry=e.pk)
+        self.do("match", id=self.c.statement_set.get(bank="1020").pk, entry=e.pk)
+        from .registers import account_book
+
+        book = account_book(
+            self.c.membership_set.get(),
+            dict(account="1020", start=self.day, end=self.day, through=transfer.pk),
+        )
+        self.assertEqual((book["cleared"], book["uncleared"]), (4000, 0))
+        with self.assertRaises(ValueError):
+            self.reverse(transfer)
+        self.reconcile()
+
+    def test_ledger_page_boundaries(self):
+        from .checkpoint import scope
+        from .registers import account_book
+
+        yesterday = str(localdate() - timedelta(days=1))
+        self.do("funds", purpose="Capital", amount=10, memo="Start", day=yesterday)
+        # Two journals with repeated account lines span a page on the same day.
+        for i in range(2):
+            d = self.do(
+                "journal",
+                memo="Test",
+                lines=[dict(account="1000", credit=40)] + [dict(account="1010", debit=1)] * 40,
+            )
+        m = self.c.membership_set.get()
+        query = dict(account="1010", start=self.day, end=self.day, through=d.id)
+        self.do("funds", purpose="Withdrawal", amount=1, memo="After cutoff")
+        with self.assertNumQueries(3):
+            first = account_book(m, query)
+        self.assertEqual(first["opening"], 1000)
+        self.assertEqual(first["rows"][-1]["balance"], 8500)
+        with self.assertNumQueries(3):
+            second = account_book(m, {**query, "offset": 75})
+        self.assertEqual(len(second["rows"]), 5)
+        self.assertEqual(second["rows"][0]["balance"], 8600)
+        self.assertEqual(second["rows"][-1]["balance"], second["closing"])
+        self.assertEqual(second["closing"], 9000)
+        self.client.force_login(self.user)
+        payload = dict(**query, action="account_book", scope=scope(m), cid=self.c.pk)
+        self.assertEqual(
+            self.client.post("/api/", payload, content_type="application/json").json()["count"], 80
+        )
+        other = create_company(User.objects.create_user("otherbook"), dict(name="Other"))
+        payload["cid"] = other.pk
+        self.assertEqual(
+            self.client.post("/api/", payload, content_type="application/json").status_code, 400
+        )
+
+    def test_inclusive_vat_and_notes(self):
+        zero = self.do("product", name="Zero rated", sku="Z", unit="ea", taxable="zero", price=1)[
+            "id"
+        ]
+        purchase = self.do(
+            "purchase",
+            party=self.supplier,
+            reference="inc",
+            pricing="inclusive",
+            lines=[dict(product=self.item, qty=3, price="113")],
+        )
+        self.assertEqual(purchase.tax, 3900)
+        self.assertEqual(self.balance("1200"), 30000)
+        sale = self.do(
+            "sale",
+            party=self.customer,
+            pricing="inclusive",
+            lines=[
+                dict(product=self.item, qty=3, price="114", discount="3"),
+                dict(product=zero, qty=1, price=10),
+                dict(product=self.service, qty=1, price=20),
+            ],
+        )
+        self.assertTrue(sale.data["lines"][1]["zero_rated"])
+        self.assertEqual(sale.tax, 3900)
+        self.assertEqual(sale.total, 36900)
+        self.do("settings", name="Changed", vat=15)
+        credit = self.do("credit", against=sale.id, qty=1, product=self.item, memo="Return")
+        self.assertEqual(credit.tax, 1300)
+        self.assertEqual(credit.data["pricing"], "inclusive")
+        self.reverse(credit)
+        self.reconcile()
+
+    def test_tax_rate_dates_and_tds(self):
+        self.do("vat_rate", effective=self.day, vat="15")
+        old = str(localdate() - timedelta(days=1))
+        exp = self.do(
+            "expense",
+            account="5300",
+            day=old,
+            pricing="exclusive",
+            reference="B1",
+            amount=100,
+            memo="Rent",
+            tds_rate="1.5",
+        )
+        self.assertEqual((exp.tax, exp.total, exp.data["tds"]), (1300, 11300, 150))
+        self.assertEqual(self.balance("1010"), -11150)
+        exp = self.do(
+            "expense",
+            account="5300",
+            pricing="inclusive",
+            reference="B2",
+            amount=115,
+            memo="Rent",
+            tds_rate="2",
+            tds_base=50,
+        )
+        self.assertEqual((exp.tax, exp.data["tds"]), (1500, 100))
+        self.assertEqual(self.balance("5300"), 20000)
+        with self.assertRaises(ValueError):
+            self.do("vat_rate", effective=old, vat="6")
+        self.reverse(exp)
+        self.reconcile()
+
+    def test_receivable_withholding_and_recovery(self):
+        bill = self.do(
+            "sale", party=self.customer, lines=[dict(product=self.service, qty=1, price="100.50")]
+        )
+        data = dict(party=self.customer, lines=[dict(invoice=bill.id, amount="100.50")], tds_rate=1)
+        for bad in (dict(tds=10), dict(tds_base=101)):
+            with self.assertRaises(ValueError):
+                self.do("receipt", **data, **bad)
+        receipt = self.do("receipt", **data)
+        self.assertEqual(receipt.data["tds"], 101)
+        self.do("tax_payment", purpose="TDS recovery", amount="1.01", memo="Received")
+        self.assertEqual(self.balance("1310"), 0)
+        self.assertEqual(self.balance("1010"), 10050)
+        self.reconcile()
+
+    def test_writeoffs_and_reversal_dates(self):
+        old = str(localdate() - timedelta(days=1))
+        sale = self.do(
+            "sale",
+            party=self.customer,
+            day=old,
+            lines=[dict(product=self.service, qty=2, price=20)],
+        )
+        adjustment = self.do(
+            "writeoff", invoice=sale.id, day=old, account="5900", amount=40, memo="Uncollectable"
+        )
+        self.assertEqual(remaining(sale), 0)
+        self.reconcile()
+        self.reverse(adjustment)
+        with self.assertRaisesRegex(ValueError, "settlement reversal"):
+            self.do(
+                "receipt", day=old, party=self.customer, lines=[dict(invoice=sale.id, amount=40)]
+            )
+        self.assertEqual(remaining(sale), 4000)
+        purchase = self.buy()
+        self.do("writeoff", invoice=purchase.id, account="4100", amount=2, memo="Supplier waiver")
+        self.assertEqual(remaining(purchase), purchase.total - 200)
+        self.reconcile()
+
     def test_fiscal_loss_and_next_year(self):
         from .finance import closing_preview
 

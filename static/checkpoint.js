@@ -23,6 +23,7 @@ const checkpoints = (() => {
     "match",
     "unmatch",
     "reversal",
+    "writeoff",
     "depreciation",
   ]);
   const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/;
@@ -39,6 +40,9 @@ const checkpoints = (() => {
     rangeFrom,
     rangeTo,
     account,
+    bookItem,
+    bookWarehouse,
+    voucherKind,
     partyFilter,
     filter: $("#filter")?.value || "",
   });
@@ -61,6 +65,9 @@ const checkpoints = (() => {
     if (["3", "6", "12"].includes(p.period)) period = p.period;
     if (S.accounts.some((a) => a.code === p.account)) account = p.account;
     if (S.p[p.partyFilter]) partyFilter = p.partyFilter;
+    if (S.items.some((i) => i.id == p.bookItem)) bookItem = String(p.bookItem);
+    if (S.warehouses.includes(p.bookWarehouse)) bookWarehouse = p.bookWarehouse;
+    if (Object.hasOwn(kinds, p.voucherKind)) voucherKind = p.voucherKind;
     if (
       /^\d{4}-\d\d-\d\d$/.test(p.rangeFrom) &&
       /^\d{4}-\d\d-\d\d$/.test(p.rangeTo)

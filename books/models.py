@@ -32,6 +32,8 @@ class Owned(models.Model):
 
 
 class Account(Owned):
+    book = models.CharField(max_length=4, blank=True)
+    group = models.CharField(max_length=70, blank=True)
     code = models.CharField(max_length=12)
     name = models.CharField(max_length=100)
     kind = models.CharField(max_length=20)
@@ -53,6 +55,7 @@ class Party(Owned):
 
 
 class Product(Owned):
+    zero_rated = models.BooleanField(default=False)
     sku = models.CharField(max_length=40)
     name = models.CharField(max_length=120)
     unit = models.CharField(max_length=20)
@@ -95,6 +98,7 @@ class Entry(models.Model):
     cleared = models.DateField(null=True)
 
     class Meta:
+        indexes = [models.Index(fields=["account","document","id"],name="ledger_account_document")]
         constraints = [models.CheckConstraint(condition=~Q(amount=0), name="nonzero_entry")]
 
 
@@ -216,14 +220,23 @@ class Schedule(Owned):
     stopped = models.BooleanField(default=False)
 
 
+class VatRate(Owned):
+    effective = models.DateField()
+    rate = models.PositiveIntegerField()
+
+    class Meta:
+        unique_together = ("company", "effective")
+
+
 class Statement(Owned):
+    bank = models.CharField(max_length=12, default="1010")
     reference = models.CharField(max_length=100)
     day = models.DateField()
     amount = models.BigIntegerField()
     entry = models.OneToOneField(Entry, null=True, on_delete=models.PROTECT)
 
     class Meta:
-        unique_together = ("company", "reference")
+        unique_together = ("company", "bank", "reference")
 
 
 class Shift(Owned):

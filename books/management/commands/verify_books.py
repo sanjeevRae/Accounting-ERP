@@ -1,6 +1,7 @@
 """Read-only reconciliation independent of the posting service and UI."""
 
 from collections import Counter
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
@@ -11,6 +12,57 @@ from books.models import Company
 def check(ok, where):
     if not ok:
         raise CommandError(f"Reconciliation failed at {where}")
+
+
+def round_ratio(numerator, denominator):
+    return int((Decimal(numerator) / denominator).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def verify_tax(d, entries, at):
+    # Independently recompute tax using saved terms, never today's company rate.
+    data = d.data
+    if data.get("tds_rate"):
+        check(round_ratio(data["tds_base"] * data["tds_rate"], 10000) == data.get("tds"), at)
+    if d.kind in ("receipt", "payment", "payroll", "expense", "asset"):
+        code, sign = ("1310", 1) if d.kind == "receipt" else ("2200", -1)
+        check(
+            sum(e.amount for e in entries if e.account.code == code) == sign * data.get("tds", 0),
+            at,
+        )
+    if d.kind == "tax_payment" and data["purpose"] != "VAT":
+        code, sign = ("1310", -1) if data["purpose"] == "TDS recovery" else ("2200", 1)
+        check(sum(e.amount for e in entries if e.account.code == code) == sign * d.total, at)
+    if d.kind == "expense" and data.get("pricing"):
+        inclusive = data["pricing"] == "inclusive"
+        check(data["net"] + d.tax == d.total, at)
+        check(
+            round_ratio(
+                (d.total if inclusive else data["net"]) * data["vat"],
+                10000 + (data["vat"] if inclusive else 0),
+            )
+            == d.tax,
+            at,
+        )
+    if d.kind not in ("sale", "purchase", "quote", "pos") or data.get("opening"):
+        return
+    # Split order lines can carry a rounding paisa from prior installments.
+    # Older orders did not save that basis and are checked at voucher level.
+    if data.get("order") and "prior_qty" not in data["lines"][0]:
+        return
+    for row in data["lines"]:
+        before = row.get("prior_qty", 0)
+        carry = round_ratio(before * row["price"], 1000)
+        gross = (
+            round_ratio((before + row["qty"]) * row["price"], 1000) - carry - row.get("discount", 0)
+        )
+        local = round_ratio(gross * data.get("rate", 1000000), 1000000)
+        rate = data["vat"] if row.get("taxable") else 0
+        included = data.get("pricing") == "inclusive"
+        denominator = 10000 + (rate if included else 0)
+        tax = round_ratio((local + carry) * rate, denominator) - round_ratio(
+            carry * rate, denominator
+        )
+        check(row["tax"] == tax and row["net"] == local - (tax if included else 0), at)
 
 
 class Command(BaseCommand):
@@ -38,6 +90,7 @@ class Command(BaseCommand):
                 entries = list(d.entries.all())
                 check((d.kind == "quote") == (not entries), at)
                 check(sum(e.amount for e in entries) == 0, at)
+                verify_tax(d, entries, at)
                 for e in entries:
                     check(e.account.company_id == c.id, at)
                     gl[e.account.code] += e.amount
@@ -50,6 +103,9 @@ class Command(BaseCommand):
                     check(quantities[key] or not values[key], at)
                 if d.pk in reversed_ids:
                     continue
+                if d.kind == "expense" and d.tax:
+                    check(d.data["net"] + d.tax == d.total, at)
+                    expected["1300"] += d.tax
                 if d.kind == "tax_payment" and d.data["purpose"] == "VAT":
                     expected["1300"] -= d.data["offset"]
                     expected["2100"] += d.total
@@ -70,7 +126,7 @@ class Command(BaseCommand):
                         expected["1300"] += d.tax if d.kind == "purchase" else -d.tax
                     else:
                         expected["2100"] += d.tax if d.kind == "credit" else -d.tax
-                if d.kind in ("payment", "receipt", "credit", "debit", "apply"):
+                if d.kind in ("payment", "receipt", "credit", "debit", "apply", "writeoff"):
                     required = d.total * (2 if d.kind == "apply" else 1) - d.data.get("refund", 0)
                     check(sum(a.amount for a in d.allocations.all()) == required, at)
                     for a in d.allocations.all():

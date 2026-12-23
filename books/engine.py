@@ -88,6 +88,7 @@ CONTROL = {
     "5000",
 }
 PREFIX = dict(
+    writeoff="WO",
     year_end="YE",
     tax_payment="TAX",
     funds="FT",
@@ -191,13 +192,50 @@ def create_company(user, data):
     Membership.objects.create(company=c, user=user, role="Owner")
     Account.objects.bulk_create(
         [
-            Account(company=c, code=k, name=v, kind=kind)
+            Account(
+                company=c,
+                code=k,
+                name=v,
+                kind=kind,
+                book={"1000": "cash", "1010": "bank"}.get(k, ""),
+            )
             for kind, accounts in CHART.items()
             for k, v in accounts.items()
         ]
     )
     Event.objects.create(company=c, user=user, message="Created company " + c.name)
     return c
+
+
+def vat_rate(c, day, data):
+    rate = (
+        c.vatrate_set.filter(effective__lte=day)
+        .order_by("-effective")
+        .values_list("rate", flat=True)
+        .first()
+    )
+    if rate is None:
+        rate = c.vat
+    require(
+        data.get("expected_vat", rate) == rate,
+        "The company VAT rate changed. Reload and review the transaction.",
+    )
+    return rate
+
+
+def withholding(data, maximum, info):
+    manual = amount(data.get("tds"))
+    if data.get("tds_rate") in (None, ""):
+        require(data.get("tds_base") in (None, ""), "Choose a withholding rate for this base.")
+        return manual
+    percent = amount(data["tds_rate"])
+    require(
+        not manual and 0 < percent <= 10000, "Enter either a TDS amount or a percentage up to 100%."
+    )
+    base = amount(data["tds_base"]) if data.get("tds_base") not in (None, "") else maximum
+    require(0 < base <= maximum, "Withholding base exceeds the eligible amount.")
+    info.update(tds_rate=percent, tds_base=base)
+    return rounded(base * percent, 10000)
 
 
 def remaining(doc):
@@ -257,7 +295,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
     require(not c.lock or day > c.lock, "That period is locked.")
     accounts = {a.code: a for a in c.account_set.all()}
     cash = data.get("cash", "1010")
-    require(cash in ("1000", "1010"), "Select cash or bank.")
+    require(cash in accounts and accounts[cash].book in ("bank", "cash"), "Select cash or bank.")
     memo = field(data, "memo", 350, False)
     party = due = original = source = None
     moves = []
@@ -290,7 +328,33 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         )
     from .adjustments import adjustments, extra_voucher
 
-    if kind == "year_end":
+    if kind == "writeoff":
+        bill = fetch(Document, c, data.get("invoice"))
+        require(
+            bill.kind in ("sale", "purchase") and not hasattr(bill, "reversal") and bill.day <= day,
+            "Select an open invoice or bill.",
+        )
+        total = amount(data.get("amount"))
+        require(
+            memo and 0 < total <= remaining(bill),
+            "Enter a reason and an amount within the open balance.",
+        )
+        party = bill.party
+        code = field(data, "account", 12)
+        customer = bill.kind == "sale"
+        require(
+            code in accounts
+            and code not in CONTROL
+            and accounts[code].kind == ("Expense" if customer else "Income"),
+            "Check the adjustment account.",
+        )
+        entries = (
+            [(code, total), ("1100", -total)] if customer else [("2000", total), (code, -total)]
+        )
+        allocations = [(bill, total)]
+        if bill.data.get("project"):
+            info.update(project=bill.data["project"])
+    elif kind == "year_end":
         require(closing, "Review the fiscal closing first.")
         entries = closing
         total = sum(v for k, v in entries if v > 0)
@@ -313,10 +377,9 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         info.update(extra.info)
         memo = extra.memo or memo
     elif kind in ("sale", "purchase", "quote", "pos"):
-        require(
-            data.get("expected_vat", c.vat) == c.vat,
-            "The company VAT rate changed. Reload and review the transaction.",
-        )
+        percentage = vat_rate(c, day, data)
+        pricing = data.get("pricing", "exclusive")
+        require(pricing in ("exclusive", "inclusive"), "Choose a VAT pricing method.")
         purchase = kind == "purchase"
         if kind != "pos":
             due = read_day(data.get("due") or str(day))
@@ -347,7 +410,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         rate = 1000000 if currency == "NPR" else amount(data.get("rate"), 1000000)
         require(rate > 0, "Enter a positive exchange rate in NPR.")
         info.update(currency=currency, rate=rate, foreign_net=0)
-        info.update(lines=[], vat=c.vat)
+        info.update(lines=[], vat=percentage, pricing=pricing)
         total = 0
         seen = set()
         for row in lines(data):
@@ -372,11 +435,19 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                 0 < net <= LIMIT,
                 "Enter positive quantity and price, with discount below line value.",
             )
+            inclusive = pricing == "inclusive"
+            denominator = 10000 + percentage if inclusive else 10000
             vat = (
-                rounded((net + prior) * c.vat, 10000) - rounded(prior * c.vat, 10000)
+                (
+                    rounded((net + prior) * percentage, denominator)
+                    - rounded(prior * percentage, denominator)
+                )
                 if p.taxable
                 else 0
             )
+            if inclusive:
+                net -= vat
+                require(net > 0, "Net amount must be at least one paisa.")
             total += net + vat
             tax += vat
             info["lines"].append(
@@ -390,6 +461,8 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                     net=net,
                     tax=vat,
                     taxable=p.taxable,
+                    zero_rated=p.zero_rated,
+                    **({"prior_qty": row["prior_qty"]} if order else {}),
                 )
             )
             if kind == "quote":
@@ -441,7 +514,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             require(0 < value <= remaining(bill), "Allocation exceeds balance or is zero.")
             total += value
             allocations.append((bill, value))
-        tds = amount(data.get("tds"))
+        tds = withholding(data, total, info)
         require(tds < total, "Withholding must be less than the amount settled.")
         actual = total - tds
         if data.get("actual") not in (None, ""):
@@ -523,10 +596,29 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             "Select a valid expense account.",
         )
         require(memo, "Add a description.")
-        tds = amount(data.get("tds"))
+        base = total
+        if kind == "expense":
+            pricing = data.get("pricing", "none")
+            require(pricing in ("none", "exclusive", "inclusive"), "Select expense VAT treatment.")
+            if pricing != "none":
+                percentage = vat_rate(c, day, data)
+                tax = rounded(
+                    total * percentage, 10000 + percentage if pricing == "inclusive" else 10000
+                )
+                if pricing == "inclusive":
+                    base -= tax
+                else:
+                    total += tax
+                info.update(
+                    pricing=pricing,
+                    vat=percentage,
+                    net=base,
+                    reference=field(data, "reference", 60),
+                )
+        tds = withholding(data, base, info)
         require(tds < total, "Withholding must be less than the amount.")
         info["tds"] = tds
-        entries = [(code, total), (cash, tds - total), ("2200", -tds)]
+        entries = [(code, base), ("1300", tax), (cash, tds - total), ("2200", -tds)]
     elif kind == "journal":
         require(not c.review_journals or approved or schedule, "Submit this journal for review.")
         require(memo, "Enter a journal description.")
@@ -642,6 +734,11 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         total, tax, party = original.total, original.tax, original.party
         entries = [(e.account.code, -e.amount) for e in original.entries.select_related("account")]
         info["original"] = original.number
+    for bill, _ in allocations:
+        require(
+            not bill.settlements.filter(payment__reversal__day__gt=day).exists(),
+            "Post on or after the last settlement reversal date.",
+        )
     require(0 < total <= LIMIT, "Document total out of range.")
     require(
         (kind == "quote" or entries) and sum(v for _, v in entries) == 0,
@@ -704,6 +801,7 @@ def execute(user, cid, data):
     from .operations import operate, operations
 
     if action in (
+        "writeoff",
         "settings",
         "lock",
         "member",
@@ -721,6 +819,22 @@ def execute(user, cid, data):
         message, result = finance(c, user, role, action, data)
     elif action in operations:
         message, result = operate(c, user, role, action, data)
+    elif action == "vat_rate":
+        require(role == "Owner", "Only owners can change VAT rates.")
+        effective = read_day(data.get("effective"))
+        rate = amount(field(data, "vat", 10))
+        require(
+            rate <= 10000 and (not c.lock or effective > c.lock),
+            "Check the VAT rate and unlocked effective date.",
+        )
+        require(
+            not c.document_set.filter(
+                day__gte=effective, kind__in=["sale", "purchase", "pos", "expense"]
+            ).exists(),
+            "Choose an effective date after existing transactions.",
+        )
+        c.vatrate_set.create(effective=effective, rate=rate)
+        message = f"VAT rate {rate / 100}% from {effective}"
     elif action == "settings":
         for k, v in company_values(data).items():
             setattr(c, k, v)
@@ -791,6 +905,7 @@ def execute(user, cid, data):
             price=amount(data.get("price")),
             stock=data.get("stock") == "yes",
             taxable=data.get("taxable") == "yes",
+            zero_rated=data.get("taxable") == "zero",
             reorder=amount(data.get("reorder"), 1),
         )
         message = "Added item " + p.sku
@@ -800,12 +915,22 @@ def execute(user, cid, data):
         require(
             code.isdigit() and data.get("kind") in CHART, "Enter a numeric code and account class."
         )
+        book = field(data, "book", 4, False)
+        require(
+            not book or (book in ("bank", "cash") and data["kind"] == "Asset"),
+            "Cash and bank books require an asset account.",
+        )
         a = Account.objects.create(
-            company=c, code=code, name=field(data, "name", 100), kind=data["kind"]
+            company=c,
+            code=code,
+            name=field(data, "name", 100),
+            kind=data["kind"],
+            book=book,
+            group=field(data, "group", 70, False),
         )
         message = "Created account " + code + " " + a.name
     elif action == "clear":
-        e = Entry.objects.get(document__company=c, account__code="1010", pk=data.get("id"))
+        e = Entry.objects.get(document__company=c, account__book="bank", pk=data.get("id"))
         require(not hasattr(e, "statement"), "Unmatch the bank statement first.")
         require(
             data.get("expected_cleared", bool(e.cleared)) == bool(e.cleared),
@@ -832,8 +957,8 @@ def execute(user, cid, data):
                 "Only the owner can reverse a controlled journal.",
             )
             require(
-                role == "Owner" or doc.reversal_of.kind != "payroll",
-                "Payroll requires owner access.",
+                role == "Owner" or doc.reversal_of.kind not in ("payroll", "writeoff"),
+                "Payroll and write-offs require owner access.",
             )
         result["doc"] = doc.pk
         message = f"Posted {doc.number} • NPR {doc.total / 100:,.2f}"

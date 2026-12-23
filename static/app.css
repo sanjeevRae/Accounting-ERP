@@ -788,6 +788,77 @@ tr[data-go]:hover {
 .sheet .bar + .bar {
   padding-top: 0;
 }
+.bookSwitch {
+  align-items: flex-end;
+}
+.bookSwitch select {
+  max-width: 100%;
+}
+.closingCheck {
+  background: #f6faf9;
+  border-top: 1px solid var(--border);
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.closingCheck small {
+  margin-left: auto;
+}
+.closingCheck input {
+  max-width: 170px;
+}
+.closingCheck span {
+  font-weight: 550;
+}
+#registerName {
+  background: #e9f7f1;
+  color: #07634e;
+  font-weight: 650;
+  border-color: #c9e9dd;
+}
+.bookMetrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  padding: 12px 20px 24px;
+}
+.bookMetrics div {
+  display: grid;
+  gap: 7px;
+  border-left: 3px solid #a3dcca;
+  padding: 0 10px;
+  overflow-wrap: anywhere;
+}
+.bookMetrics b {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 610px) {
+  .bookSwitch .grow {
+    display: none;
+  }
+  .bookSwitch {
+    padding: 12px;
+    align-items: end;
+  }
+  .bookSwitch label {
+    flex: 1 1 120px;
+  }
+  .bookSwitch input {
+    width: 100%;
+  }
+  .bookMetrics {
+    grid-template-columns: 1fr 1fr;
+    padding: 10px 12px 20px;
+  }
+  .bookMetrics b {
+    font-size: 15px;
+  }
+}
+@media print {
+  .bookPager {
+    display: none;
+  }
+}
 #filter {
   width: 165px;
 }

@@ -8,7 +8,7 @@ from io import StringIO
 
 from django.utils.timezone import localdate, now
 
-from .engine import amount, fetch, field, lines, post, read_day, require, rounded
+from .engine import amount, fetch, field, lines, post, read_day, require, rounded, vat_rate
 from .models import (
     Document,
     Entry,
@@ -129,6 +129,9 @@ def operate(c, user, role, action, data):
         party = fetch(Party, c, data.get("party"))
         day = read_day(data.get("day"))
         require(day <= localdate(), "Order date must be through today.")
+        percentage = vat_rate(c, day, data)
+        pricing = data.get("pricing", "exclusive")
+        require(pricing in ("exclusive", "inclusive"), "Check pricing.")
         rows = []
         seen = set()
         total = 0
@@ -143,10 +146,16 @@ def operate(c, user, role, action, data):
             seen.add(p.pk)
             net = rounded(price * qty, 1000)
             require(net > 0, "Order amount is too small.")
-            total += net + (rounded(net * c.vat, 10000) if p.taxable else 0)
+            total += net + (
+                rounded(net * percentage, 10000) if p.taxable and pricing == "exclusive" else 0
+            )
             rows.append(dict(product=p.pk, qty=str(row["qty"]), price=str(row["price"])))
         details = dict(
-            lines=rows, expected_vat=c.vat, total=total, memo=field(data, "memo", 350, False)
+            lines=rows,
+            expected_vat=percentage,
+            pricing=pricing,
+            total=total,
+            memo=field(data, "memo", 350, False),
         )
         o = Order.objects.create(company=c, party=party, author=user, day=day, details=details)
         msg = f"Submitted order #{o.pk} for review"
@@ -169,6 +178,8 @@ def operate(c, user, role, action, data):
         result["doc"] = doc.pk
         msg = f"Order #{o.pk} · {o.status} → {doc.number}"
     elif action == "statement":
+        bank = data.get("bank", "1010")
+        require(c.account_set.filter(code=bank, book="bank").exists(), "Select a bank account.")
         reader = csv.DictReader(StringIO(field(data, "csv", 500000).lstrip("\ufeff")))
         require(
             reader.fieldnames == ["date", "reference", "amount"],
@@ -188,7 +199,13 @@ def operate(c, user, role, action, data):
                 "Invalid statement amount or date.",
             )
             batch.append(
-                Statement(company=c, day=day, reference=field(row, "reference", 100), amount=value)
+                Statement(
+                    company=c,
+                    bank=bank,
+                    day=day,
+                    reference=field(row, "reference", 100),
+                    amount=value,
+                )
             )
         require(batch, "No statement lines.")
         Statement.objects.bulk_create(batch)
@@ -198,7 +215,11 @@ def operate(c, user, role, action, data):
         if action == "match":
             require(not line.entry_id, "Statement already matched.")
             entry = Entry.objects.get(
-                document__company=c, account__code="1010", id=data.get("entry"), cleared=None
+                document__company=c,
+                account__code=line.bank,
+                account__book="bank",
+                id=data.get("entry"),
+                cleared=None,
             )
             require(
                 line.amount == entry.amount and entry.document.day <= line.day,
@@ -230,7 +251,7 @@ def operate(c, user, role, action, data):
                 document__company=c,
                 document__data__shift=shift.pk,
                 document__reversal__isnull=True,
-                account__code="1000",
+                account__book="cash",
             ).values_list("amount", flat=True)
         )
         require(shift.expected >= 0, "Check cash refunds before closing.")

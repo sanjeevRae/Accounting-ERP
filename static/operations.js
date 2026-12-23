@@ -185,14 +185,15 @@ function operationsView() {
     actions = create("statement", "Import statement");
     info =
       S.statements.filter((l) => !l.entry_id).length +
-      " unmatched statement lines · Bank account 1010";
+      " unmatched statement lines";
     body = table(
-      ["Date", "Bank reference", "Amount", "Book reference", ""],
+      ["Date", "Bank", "Bank reference", "Amount", "Book reference", ""],
       S.statements.map((l) => {
         const doc = S.entries.find((e) => e.id === l.entry_id)?.doc;
         return [
           doc ? "doc:" + doc.id : "",
           l.day,
+          accountName(l.bank),
           esc(l.reference),
           money(l.amount),
           doc?.number || "—",
@@ -386,7 +387,7 @@ function operationForm(kind, id) {
       content =
         todayField() +
         (kind === "order"
-          ? partiesField() + memoField(true)
+          ? partiesField() + pricingField() + memoField(true)
           : warehouseField() +
             itemField("output", "Finished item") +
             qtyField("outputQty", "Output quantity")) +
@@ -454,6 +455,7 @@ function operationForm(kind, id) {
       break;
     case "statement":
       content = `<div class="full"><p>Paste a CSV with a header, AD dates, unique references and signed NPR amounts. Use negative amounts for withdrawals.</p><textarea name="csv" rows="9" required placeholder="date,reference,amount&#10;${S.today},BANK-001,-120.50"></textarea></div>`;
+      content = cashField("bank", "Bank account", "bank") + content;
       submit = "Import";
       break;
     case "match":
@@ -462,7 +464,7 @@ function operationForm(kind, id) {
       const opts = S.entries
         .filter(
           (e) =>
-            e.code === "1010" &&
+            e.code === l.bank &&
             !e.cleared &&
             e.doc.day <= l.day &&
             e.amount === l.amount,
@@ -600,6 +602,7 @@ function extras(d) {
  <div class="internal"><div class="actions">${files.map((f) => `<a href="/evidence/${f.id}/" download>${esc(f.name)}</a>`).join(" ")}
  ${d.kind !== "payroll" || ownerOnly() ? writeBtn("Attach evidence", "evidence:" + d.id) : ""}
  ${canReturn ? writeBtn(d.kind === "purchase" ? "Debit note" : "Credit note", (d.kind === "purchase" ? "debit:" : "credit:") + d.id) : ""}
+ ${ownerOnly() && !d.reversed && d.balance > 0 && ["sale", "purchase"].includes(d.kind) ? writeBtn("Write off balance", "writeoff:" + d.id) : ""}
  ${d.kind === "asset" && !d.reversed && !disposed(d.id) ? writeBtn("Dispose asset", "disposal:" + d.id) : ""}</div></div>`;
 }
 function disposed(id) {

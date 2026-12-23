@@ -4,6 +4,8 @@ This checklist separates implemented pilot features from remaining engineering a
 
 ## Accounting work plan
 
+See the [comparison, formula examples and verification notes](accounting-review.md).
+
 Local books include PAN, VAT and TDS records. External tax submission is outside the product scope. No tax authority credentials are needed to run the application.
 
 - [x] Review opening journal data, post opening balances, require independent manual journal review, record cash transfers and borrowing.
@@ -13,6 +15,9 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [x] Verify posting, permission boundaries, retries, recovery and browser workflows on test data.
 - [x] Post salary batches with manual TDS and support SKU scanners that send Enter.
 - [x] Post partial deliveries and track the remaining approved order quantities.
+- [x] Add date-filtered day, bank, cash and account books, separate bank references, multiple cash and bank accounts, groups, transfers and balance comparisons.
+- [x] Support local dated VAT rates, tax-inclusive and exclusive billing, zero-rated products, input VAT on expenses, TDS by percentage, TDS recovery and balance write-offs.
+- [x] Report VAT against the ledger, purchases, sales, withholding, project results, financial ratios and stock movements by location.
 
 ## Implemented in the pilot
 
@@ -34,7 +39,7 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 
 ### Launch priority
 
-- [ ] Nepal statutory invoice templates, effective-dated tax rules, payroll deductions and reporting. Verify permitted billing methods before issuing official invoices.
+- [ ] Nepal statutory invoice templates, jurisdiction-specific tax category rules, payroll deductions and reporting. Verify permitted billing methods before issuing official invoices.
 - [ ] Rehearse migration of existing customers, outstanding invoices, assets and stock with real references and an approved opening journal. Resolve migration conflicts in reserved account codes.
 - [ ] Verify annual closing, retained earnings, VAT filings, TDS categories, return numbering, tax on asset disposals, stock write-downs and backdated adjustments against accountant-approved cases.
 - [ ] Complete privacy design for payroll totals and staff duties. Add enforceable MFA policy, secure administrative recovery, tamper-resistant audit retention, attachment scanning, data retention controls and independent testing.

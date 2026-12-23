@@ -18,6 +18,8 @@ Use plain amounts without currency symbols. The loader accepts up to 100 lines. 
 
 ## Everyday posting
 
+See [Books & tax](accounting-review.md) for additional bank accounts, book and statement comparisons, write-offs, tax-inclusive prices, withholding calculations and signed registers.
+
 - **Treasury** records deposits, withdrawals, capital, drawings, borrowing and repayments. Loan principal uses one pooled liability account, 2300. For repayments, enter the principal and any interest separately. Choose the interest expense account. Review cash and bank balances independently, including overdrafts.
 - **Tax settlement** records an already determined liability payment. For NPR 13 output VAT and NPR 5.20 eligible input VAT, enter 5.20 applied and 7.80 paid. TDS payable accepts payment only. Enter a reference in the description. The software does not determine tax eligibility, file returns, initiate payments or contact an authority.
 - **Journals → Review policy** lets an owner require a second user for manual journals. Add an accountant first. Pending journals have no ledger impact. Another accountant or the owner can approve or reject them. Rejection requires a reason. Other vouchers and owner-managed schedules use separate controls.

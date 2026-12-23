@@ -197,6 +197,7 @@ def return_item(c, kind, data, day, cash):
         qty=q,
         refund=refund,
         vat=origin.data["vat"],
+        pricing=origin.data.get("pricing", "exclusive"),
         lines=[{**row, "qty": q, "net": net, "tax": vat, "discount": share(row["discount"])}],
     )
     if origin.data.get("project"):

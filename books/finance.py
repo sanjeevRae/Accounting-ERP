@@ -52,15 +52,21 @@ def funds_entries(c, kind, data, day, cash):
     value = amount(data.get("amount"))
     info = {"purpose": purpose}
     if kind == "tax_payment":
-        require(purpose in ("VAT", "TDS"), "Select VAT or TDS.")
+        require(purpose in ("VAT", "TDS", "TDS recovery"), "Select VAT or TDS.")
         require(
             not c.document_set.filter(
                 kind="tax_payment", data__purpose=purpose, day__gt=day, reversal__isnull=True
             ).exists(),
             "Record tax settlements in date order.",
         )
-        totals = balances(c, day, ["1300", "2100", "2200"])
+        totals = balances(c, day, ["1300", "2100", "2200", "1310"])
         offset = amount(data.get("offset"))
+        if purpose == "TDS recovery":
+            require(
+                not offset and 0 < value <= totals.get("1310", 0), "Amount exceeds TDS receivable."
+            )
+            info.update(offset=0, paid=value)
+            return [(cash, value), ("1310", -value)], value, info
         require(
             not offset or (purpose == "VAT" and offset <= totals.get("1300", 0)),
             "Check the available input VAT credit.",
@@ -71,7 +77,15 @@ def funds_entries(c, kind, data, day, cash):
         info.update(offset=offset, paid=value)
         return [(liability, total), ("1300", -offset), (cash, -value)], total, info
     require(value > 0, "Enter a positive amount.")
-    if purpose == "Deposit":
+    if purpose == "Transfer":
+        destination = field(data, "destination", 12)
+        require(
+            destination != cash
+            and c.account_set.filter(code=destination, book__in=["cash", "bank"]).exists(),
+            "Choose two different cash or bank accounts.",
+        )
+        entries = [(destination, value), (cash, -value)]
+    elif purpose == "Deposit":
         entries = [("1010", value), ("1000", -value)]
     elif purpose == "Withdrawal":
         entries = [("1000", value), ("1010", -value)]

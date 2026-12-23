@@ -100,6 +100,7 @@ def state(request, data):
     from .finance import finance_state
 
     result.update(finance_state(c, m.role))
+    result["vatRates"] = list(c.vatrate_set.order_by("-effective").values("effective", "rate"))
     result.update(
         warehouses=list(c.warehouse_set.order_by("id").values_list("name", flat=True)),
         projects=list(c.project_set.values()),
@@ -296,13 +297,17 @@ def api(request):
                 from .reports import portfolio
 
                 return JsonResponse(portfolio(request.user, data))
-            if action in ("history", "audit"):
+            if action in ("history", "audit", "account_book"):
                 membership = request.user.membership_set.select_related("company").get(
                     company_id=data["cid"]
                 )
                 require(
                     data.get("scope") == scope(membership), "Access changed. Reload the workspace."
                 )
+                if action == "account_book":
+                    from .registers import account_book
+
+                    return JsonResponse(account_book(membership, data))
                 return JsonResponse(
                     audit_page(membership, data["before"])
                     if action == "audit"

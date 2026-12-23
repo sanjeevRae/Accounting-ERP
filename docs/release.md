@@ -6,7 +6,8 @@
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 39 backend tests and two Chromium workflows passed on each of SQLite and PostgreSQL. |
+| Functional tests | 47 backend tests, two Chromium workflows and a 10,000-voucher ledger benchmark run on each of SQLite and PostgreSQL. See the [accounting review](accounting-review.md). |
+| Account books | Tested account isolation, running balances spanning pages, multiple banks, clearance by date, inclusive tax and notes, rate dates, fractional delivery rounding, write-offs and withholding recovery. The demo day book balanced and the VAT reconciliation difference was zero. |
 | Accounting | Verified profit and loss transfers, subsequent fiscal years, stale close rejection, manual journal review, month-end schedules, customer limits, VAT and TDS settlement, delayed clearance, batch payroll rollback and split fulfillment. |
 | Frontend | Tested opening journal validation, SKU entry, salary selection, treasury, schedules, credit limits, statements and reconciliation. Checked a 390 px mobile viewport for horizontal page overflow and compressed tabs. |
 | Abrupt interruption | The test killed an isolated Chromium process after a confirmed server save. A new browser with empty storage signed back in and resumed the same page and expense. |
@@ -29,7 +30,7 @@ The Compose configuration specifies 512 MiB per service. This cloud Docker daemo
 
 ## Release risks and boundaries
 
-- **Statutory compliance.** The 13% example VAT rate is configurable. TDS is entered manually. A printed voucher has no implied tax authority approval. No external tax service was contacted.
+- **Statutory compliance.** The 13% example VAT rate is configurable. Users supply TDS amounts or a rate and applicable base. Batch payroll remains manual. A printed voucher has no implied tax authority approval. No external tax service was contacted.
 - **Financial controls.** The period snapshot captures balanced ledger totals. Fiscal closing transfers unclosed nominal balances to retained earnings. Accountant validation, statutory appropriations and consolidation eliminations remain open. Owners can change the purchase-order and manual journal policies. The application audit trail can be changed by a database administrator.
 - **Privacy.** All company members can see financial entries, including salary expense amounts. Owners have access to individual employee data. Use a dedicated, private instance and train users to avoid personal data in unrestricted memos. Enrollment is optional. Untrusted attachments require malware scanning before use.
 - **Recovery.** Wait for the save confirmation. Encryption protects stored drafts, not compromised devices or authenticated sessions. A private key backup is essential. Unsaved keystrokes, simultaneous edits in multiple tabs, physical disk failure and a disaster recovery event have different recovery guarantees.

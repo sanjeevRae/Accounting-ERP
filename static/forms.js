@@ -37,18 +37,34 @@ const companyFields = (c = {}) =>
   );
 const todayField = (name = "day", label = "Posting date") =>
   input(name, label, S.today, "date", 'max="' + S.today + '"');
-const cashField = () =>
+const cashField = (name = "cash", label = "Cash / bank", book = "") =>
   select(
-    "cash",
-    "Cash / bank",
-    [
-      ["1010", "Bank"],
-      ["1000", "Cash on hand"],
-    ],
+    name,
+    label,
+    S.accounts
+      .filter((a) => a.book && (!book || a.book === book))
+      .map((a) => [a.code, a.code + " · " + a.name]),
     "1010",
     "",
   );
-const tdsField = () => input("tds", "TDS amount (NPR)", 0, "number");
+const tdsField = () =>
+  input("tds", "Manual TDS (NPR)", 0, "number") +
+  input("tds_rate", "Or TDS rate (%)", "", "number", "max=100", true) +
+  input("tds_base", "Optional TDS base (NPR)", "", "number", "", true);
+const pricingField = (value = "exclusive", expense = false) =>
+  select(
+    "pricing",
+    "VAT pricing",
+    [
+      ...(expense ? [["none", "No input VAT"]] : []),
+      ["exclusive", "VAT added to price"],
+      ["inclusive", "VAT included in price"],
+    ],
+    value,
+    "",
+  );
+const vatFor = (day) =>
+  S.vatRates.find((r) => r.effective <= day)?.rate ?? S.company.vat;
 const memoField = (optional) =>
   `<div class="full">${input("memo", optional ? "Notes (optional)" : "Description", "", "text", "maxlength=350", optional)}</div>`;
 const controls = [
@@ -113,6 +129,7 @@ function form(kind, id) {
             ![
               "reversal",
               "year_end",
+              "writeoff",
               "depreciation",
               "apply",
               "disposal",
@@ -165,6 +182,7 @@ function form(kind, id) {
           "date",
         );
       body += warehouseField();
+      body += pricingField(original?.data.pricing);
       body += select(
         "currency",
         "Currency of rates and discounts",
@@ -245,6 +263,18 @@ function form(kind, id) {
       body +=
         input("life", "Useful life (months)", 60, "number", 'max="1200"') +
         input("residual", "Residual value (NPR)", 0, "number");
+    if (kind === "expense")
+      body +=
+        pricingField("none", true) +
+        input(
+          "reference",
+          "Bill reference for VAT",
+          "",
+          "text",
+          "maxlength=60",
+          true,
+        );
+    body += '<div class="full summary"></div>';
     if (kind === "payroll" && id) {
       const employee = S.staff.find((e) => e.id == id);
       body =
@@ -283,6 +313,25 @@ function form(kind, id) {
         'pattern="[0-9]+" maxlength=12',
       ) +
       input("name", "Account name") +
+      input(
+        "group",
+        "Reporting group (optional)",
+        "",
+        "text",
+        "maxlength=70",
+        true,
+      ) +
+      select(
+        "book",
+        "Register",
+        [
+          ["regular", "General ledger"],
+          ["cash", "Cash book (asset)"],
+          ["bank", "Bank book (asset)"],
+        ],
+        "regular",
+        "",
+      ) +
       select(
         "kind",
         "Class",
@@ -314,7 +363,17 @@ function form(kind, id) {
       select("stock", "Track inventory", yn, "yes", "") +
       input("unit", "Unit", "pcs") +
       input("price", "Selling price (NPR)", "", "number") +
-      select("taxable", "Apply VAT", yn, "yes", "") +
+      select(
+        "taxable",
+        "VAT treatment",
+        [
+          ["yes", "Taxable"],
+          ["no", "Exempt"],
+          ["zero", "Zero-rated"],
+        ],
+        "yes",
+        "",
+      ) +
       input("reorder", "Low stock threshold", 0, "number");
   } else if (kind === "clear") {
     const e = S.entries.find((e) => e.id == id);
@@ -331,6 +390,12 @@ function form(kind, id) {
       '<p class="full">Permanently block postings and bank clearance changes through this date, inclusive. Reconcile the period first.</p>' +
       todayField("day", "Lock through");
     submit = "Confirm lock";
+  } else if (kind === "vat_rate") {
+    titles.vat_rate = "Schedule VAT rate";
+    body =
+      input("effective", "Effective date", S.today, "date") +
+      input("vat", "VAT (%)", vatFor(S.today) / 100, "number", "max=100") +
+      '<p class="full">Applies to new taxable lines from this date. Existing vouchers keep their original tax. Check the rate and date before saving.</p>';
   } else if (kind === "member") {
     body =
       input("username", "Registered username") +
@@ -367,6 +432,7 @@ function form(kind, id) {
     addLine();
   }
   if (settle) allocations(id);
+  if ($(".summary")) calculate();
 }
 function allocations(id) {
   const selected = $('[name="party"]').value;
@@ -460,38 +526,69 @@ function calculate() {
       fmt(sum(lines, (l) => cents(l.debit))) +
       "  ·  Credit " +
       fmt(sum(lines, (l) => cents(l.credit)));
-  else if (["payment", "receipt"].includes(type))
-    box.textContent =
-      "Net transfer NPR " +
-      fmt(
-        $("[name=actual]").value
-          ? cents($("[name=actual]").value)
-          : sum(lines, (l) => cents(l.amount)) - cents($("[name=tds]").value),
-      );
-  else {
-    let net = 0,
-      vat = 0;
-    for (const l of lines) {
+  else
+    try {
+      const value = (k) => $("form").elements.namedItem(k)?.value || "";
+      const scaled = (v, n = 2) => {
+        if (!v) return 0n;
+        const [whole, part = ""] = v.split(".");
+        if (!/^\d+(\.\d*)?$/.test(v) || part.length > n || whole.length > 14)
+          throw Error("Check decimal precision.");
+        return BigInt(whole + part.padEnd(n, "0"));
+      };
+      const round = (v, n) => (v + n / 2n) / n;
+      const showAmount = (v) => fmt(Number(v));
+      const percent = BigInt(vatFor(value("day")));
+      const inclusive = value("pricing") === "inclusive";
+      const split = (gross, taxable) => {
+        const vat = taxable
+          ? round(gross * percent, inclusive ? 10000n + percent : 10000n)
+          : 0n;
+        return [inclusive ? gross - vat : gross, vat];
+      };
+      if (
+        ["expense", "payroll", "asset", "payment", "receipt"].includes(type)
+      ) {
+        const allocated = ["payment", "receipt"].includes(type);
+        const raw = allocated
+          ? lines.reduce((v, l) => v + scaled(l.amount), 0n)
+          : scaled(value("amount"));
+        const [net, vat] = split(
+          raw,
+          type === "expense" && value("pricing") !== "none",
+        );
+        const base = value("tds_base") ? scaled(value("tds_base")) : net;
+        const tds = value("tds_rate")
+          ? round(base * scaled(value("tds_rate")), 10000n)
+          : scaled(value("tds"));
+        const actual = value("actual")
+          ? scaled(value("actual"))
+          : net + vat - tds;
+        if (value("tds_rate") && scaled(value("tds")))
+          throw Error("Use either manual TDS or a percentage.");
+        box.textContent = `${vat ? "VAT " + showAmount(vat) + " · " : ""}TDS ${showAmount(tds)} · Net transfer NPR ${showAmount(actual)}`;
+        return;
+      }
       const rate =
-        $("[name=currency]").value === "NPR"
-          ? 1
-          : Number($("[name=rate]").value);
-      const foreign =
-        Math.round((Math.round(Number(l.qty) * 1000) * cents(l.price)) / 1000) -
-        cents(l.discount);
-      const amount = Math.round((foreign * Math.round(rate * 1e6)) / 1e6);
-      net += amount;
-      if (S.i[l.product]?.taxable)
-        vat += Math.round((amount * S.company.vat) / 10000);
+        value("currency") === "NPR" ? 1000000n : scaled(value("rate"), 6);
+      let net = 0n,
+        vat = 0n;
+      for (const line of lines) {
+        const discounted =
+          round(scaled(line.qty, 3) * scaled(line.price), 1000n) -
+          scaled(line.discount);
+        if (discounted < 0n) throw Error("Discount exceeds line value.");
+        const [base, tax] = split(
+          round(discounted * rate, 1000000n),
+          S.i[line.product]?.taxable,
+        );
+        net += base;
+        vat += tax;
+      }
+      box.textContent = `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(net + vat)}`;
+    } catch (e) {
+      box.textContent = e.message;
     }
-    box.textContent =
-      "Net NPR " +
-      fmt(net) +
-      "   ·   VAT " +
-      fmt(vat) +
-      "   ·   Total NPR " +
-      fmt(net + vat);
-  }
 }
 document.addEventListener("input", (e) => {
   const t = e.target;
@@ -526,8 +623,9 @@ document.addEventListener("submit", async (e) => {
       delete data[el.name];
     }
   }
-  if (["purchase", "sale", "quote", "pos"].includes(action))
-    data.expected_vat = S.company.vat;
+  if (data.book === "regular") delete data.book;
+  if (["purchase", "sale", "quote", "pos", "order", "expense"].includes(action))
+    data.expected_vat = vatFor(data.day);
   if (action === "clear") data.expected_cleared = !data.day;
   if ($("#lines")) {
     $$(".line [name]").forEach((t) => delete data[t.name]);

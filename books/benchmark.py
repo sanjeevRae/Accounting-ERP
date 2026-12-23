@@ -1,0 +1,72 @@
+"""Run with manage.py test books.benchmark on a disposable test database."""
+
+from datetime import timedelta
+from statistics import median
+from time import perf_counter
+
+from django.contrib.auth.models import User
+from django.db import connection
+from django.http import JsonResponse
+from django.test import TestCase
+from django.utils.timezone import localdate
+
+from .engine import create_company
+from .models import Document, Entry
+from .registers import PAGE_SIZE, account_book
+
+
+class RegisterBenchmark(TestCase):
+    def test_book_pages(self):
+        end = localdate()
+        start = end - timedelta(days=364)
+        owner = User.objects.create_user("load-test")
+        company = create_company(owner, {"name": "Register test"})
+        member = company.membership_set.get()
+        bank = company.account_set.get(code="1010")
+        capital = company.account_set.get(code="3000")
+        # Isolate the report query from posting and startup costs.
+        for batch in range(20):
+            records = Document.objects.bulk_create(
+                [
+                    Document(
+                        company=company,
+                        author=owner,
+                        day=start + timedelta(days=i % 365),
+                        kind="journal",
+                        number=f"TEST-{batch}-{i}",
+                        total=100,
+                    )
+                    for i in range(500)
+                ]
+            )
+            Entry.objects.bulk_create(
+                [
+                    Entry(document=d, account=a, amount=v)
+                    for d in records
+                    for a, v in ((bank, 100), (capital, -100))
+                ]
+            )
+        for offset in (0, 9900):
+            timings = []
+            for i in range(8):
+                begin = perf_counter()
+                data = account_book(
+                    member,
+                    dict(
+                        account="1010",
+                        start=str(start),
+                        end=str(end),
+                        offset=offset,
+                        through=records[-1].id,
+                    ),
+                )
+                size = len(JsonResponse(data).content)
+                timings.append((perf_counter() - begin) * 1000)
+                self.assertEqual(data["count"], 10000)
+                self.assertEqual(data["closing"], 1000000)
+                self.assertEqual(len(data["rows"]), PAGE_SIZE)
+                self.assertEqual(data["rows"][-1]["balance"], (offset + PAGE_SIZE) * 100)
+                self.assertLess(size, 16000)
+            print(
+                f"{connection.vendor} offset {offset} · {size} bytes · median {median(timings[1:]):.1f} ms"
+            )

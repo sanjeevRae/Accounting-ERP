@@ -15,7 +15,7 @@ def portfolio(user, data):
     }
     sums = (
         Entry.objects.filter(document__company__in=companies, document__day__lte=end)
-        .values("document__company_id", "account__kind", "account__code")
+        .values("document__company_id", "account__kind", "account__code", "account__book")
         .annotate(
             balance=Sum("amount"),
             period=Sum(
@@ -32,7 +32,7 @@ def portfolio(user, data):
             target["income"] -= r["period"] or 0
         if r["account__kind"] == "Expense":
             target["expenses"] += r["period"] or 0
-        if code in ("1000", "1010"):
+        if r["account__book"]:
             target["bank"] += r["balance"]
         if code == "1100":
             target["receivable"] += r["balance"]

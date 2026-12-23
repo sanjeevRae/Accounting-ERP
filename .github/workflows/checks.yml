@@ -17,7 +17,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: ruff check .
       - run: python manage.py makemigrations --check --dry-run
-      - run: python manage.py test books.tests books.browser
+      - run: python manage.py test books.tests books.browser books.benchmark
       - run: python -m books.concurrency
       - name: Prepare runner-local PostgreSQL with peer authentication
         run: |
@@ -29,6 +29,6 @@ jobs:
           PGHOST: /var/run/postgresql
           PGDATABASE: postgres
         run: |
-          python manage.py test books.tests
+          python manage.py test books.tests books.browser books.benchmark
           python -m books.concurrency
       - run: docker build -t khata:check .

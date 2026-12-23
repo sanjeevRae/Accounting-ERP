@@ -112,7 +112,7 @@ function reconciliationReport(rows) {
     ],
     ["3300", 0],
   ];
-  const bank = rows.filter((e) => e.code === "1010");
+  const bank = rows.filter((e) => S.a[e.account].book === "bank");
   const uncleared = bank.filter((e) => !e.cleared || e.cleared > rangeTo);
   const total = sum(bank, (e) => e.amount),
     pending = sum(uncleared, (e) => e.amount);
@@ -188,6 +188,7 @@ document.addEventListener("input", (e) => {
   else salaryTotal();
 });
 const financeTitles = {
+  writeoff: "Write off outstanding balance",
   pay_run: "Run monthly payroll",
   funds: "Funds transfer",
   tax_payment: "Record tax settlement",
@@ -199,11 +200,13 @@ const financeTitles = {
   credit_limit: "Customer credit limit",
 };
 Object.assign(kinds, {
+  writeoff: "Balance write-off",
   funds: "Funds transfer",
   year_end: "Fiscal close",
   tax_payment: "Tax settlement",
 });
 Object.assign(glyphs, {
+  writeoff: "file-minus",
   funds: "arrow-left-right",
   year_end: "lock",
   tax_payment: "receipt",
@@ -236,7 +239,7 @@ function financeView() {
   const tile = (title, value, desc, dest, i) =>
     `<button type="button" data-go="${dest}" class="financeTile"><span>${icon(i)}${title}</span><strong>${value}</strong><small>${desc}</small></button>`;
   const cards = `<section class="financeTiles">
-  ${tile("Available funds", fmt(glBalance("1000") + glBalance("1010")), "Cash and bank · NPR", "banking", "wallet")}
+  ${tile("Available funds", fmt(sum(S.entries, (e) => (S.a[e.account].book ? e.amount : 0))), "Cash and bank · NPR", "banking", "wallet")}
   ${tile("Loan balance", fmt(-glBalance("2300")), "Principal · NPR", "ledger:2300", "landmark")}
   ${tile("Due schedules", due.length, "Awaiting posting", "tab:Schedules", "calendar-days")}
   ${tile("Book lock", S.company.lock ? pretty(S.company.lock) : "Open", S.company.lock ? "Locked through this date" : "No periods locked", "tab:Closing", "lock")}
@@ -250,7 +253,7 @@ function financeView() {
     actions =
       actionBtn("Tax settlement", "tax_payment") +
       create("funds", "Transfer funds");
-    const liquid = S.entries.filter((e) => ["1000", "1010"].includes(e.code));
+    const liquid = S.entries.filter((e) => S.a[e.account].book);
     body =
       '<div class="treasury">' +
       table(
@@ -473,6 +476,31 @@ function financeDialog(kind, body, submit, wide = false) {
   );
 }
 function financeForm(kind, id) {
+  if (kind === "writeoff") {
+    const bill = S.d[id],
+      customer = bill.kind === "sale";
+    financeDialog(
+      kind,
+      hidden("invoice", id) +
+        `<p class="full">${bill.number} · Open NPR ${fmt(bill.balance)}. This reduces the balance without changing VAT, stock or cash. Use a return note for returned items.</p>` +
+        todayField() +
+        input(
+          "amount",
+          "Amount (NPR)",
+          bill.balance / 100,
+          "number",
+          "max=" + bill.balance / 100,
+        ) +
+        select(
+          "account",
+          customer ? "Expense account" : "Income account",
+          accounts(customer ? "Expense" : "Income"),
+        ) +
+        memoField(false),
+      "Post write-off",
+    );
+    return;
+  }
   if (kind === "pay_run") {
     const fields =
       input("period", "Salary month (AD)", S.today.slice(0, 7), "month") +
@@ -582,6 +610,7 @@ function financeForm(kind, id) {
         [
           ["Deposit", "Deposit cash into bank"],
           ["Withdrawal", "Withdraw bank funds to cash"],
+          ["Transfer", "Transfer between accounts"],
           ["Borrow", "Receive loan"],
           ["Repay", "Repay loan"],
           ["Capital", "Owner investment"],
@@ -593,6 +622,7 @@ function financeForm(kind, id) {
       todayField() +
       amountField("amount", "Amount / principal (NPR)") +
       cashField() +
+      cashField("destination", "To account") +
       amountField("interest", "Additional loan interest (NPR)") +
       select(
         "account",
@@ -619,6 +649,7 @@ function financeForm(kind, id) {
         [
           ["VAT", "VAT"],
           ["TDS", "TDS payable"],
+          ["TDS recovery", "TDS receivable recovered"],
         ],
         "VAT",
         "",
@@ -642,15 +673,17 @@ function financeFields() {
   const f = modal.querySelector("form");
   if (!f || !["funds", "tax_payment"].includes(f.dataset.type)) return;
   const purpose = f.elements.purpose.value;
-  for (const name of ["interest", "account", "cash", "offset"]) {
+  for (const name of ["interest", "account", "cash", "offset", "destination"]) {
     const field = f.elements[name];
     if (!field) continue;
     const hide =
-      name === "cash"
-        ? ["Deposit", "Withdrawal"].includes(purpose)
-        : name === "offset"
-          ? purpose !== "VAT"
-          : purpose !== "Repay";
+      name === "destination"
+        ? purpose !== "Transfer"
+        : name === "cash"
+          ? ["Deposit", "Withdrawal"].includes(purpose)
+          : name === "offset"
+            ? purpose !== "VAT"
+            : purpose !== "Repay";
     field.disabled = hide;
     field.closest("label").classList.toggle("financeHidden", hide);
   }

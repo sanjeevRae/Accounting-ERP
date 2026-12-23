@@ -28,6 +28,8 @@ Demo mode uses `demo.sqlite3`, automatically signs visitors into one shared samp
 
 ## Accounting workflows
 
+Open **Books & tax** to select a day book, cash or bank book, ledger, register, stock card, VAT reconciliation, withholding, group balances, cost centres or ratios. See the [accounting review and test plan](docs/accounting-review.md) for comparisons, examples and limitations.
+
 Use the [Finance desk guide](docs/finance.md) for opening balances, credit control, journal approval, payroll batches, settlements, schedules, reports and year-end closing. Tax records stay local. There is no online tax filing or invoice submission.
 
 ## Try a complete workflow
@@ -42,7 +44,7 @@ Use the [Finance desk guide](docs/finance.md) for opening balances, credit contr
 
 ## Bookkeeping conventions
 
-- NPR is the base currency. Sales and purchase invoices accept NPR, USD, INR, EUR, GBP, AUD and CNY. Enter NPR per one unit of foreign currency. For a single foreign bill, enter the actual NPR transfer to recognize a settlement difference under other income or expenses. Allocations, tax and financial reports use NPR. Enter prices before VAT and discounts as absolute amounts per line. Money is stored as integer paisa. Quantity precision is 0.001. Line values and VAT round half up. The 13% starting rate is editable. Confirm applicability with a qualified accountant.
+- NPR is the base currency. Sales and purchase invoices accept NPR, USD, INR, EUR, GBP, AUD and CNY. Enter NPR per one unit of foreign currency. For a single foreign bill, enter the actual NPR transfer to recognize a settlement difference under other income or expenses. Allocations, tax and financial reports use NPR. Select VAT-inclusive or exclusive prices and enter discounts as absolute amounts per line in the same pricing basis. Money is stored as integer paisa. Quantity precision is 0.001. Line values and VAT round half up. The 13% starting rate is editable. Confirm applicability with a qualified accountant.
 - The posting service writes all entries, movements, allocations and audit events in one transaction. Replaying the same request key and payload returns the original result. Entries use positive debit and negative credit. Custom journals cannot write to receivables, payables, inventory, VAT, TDS receivable or cost of goods sold.
 - Posted vouchers are corrected using **Reverse**, with a reason and an open posting date. Reverse linked settlements and subsequent stock transactions first. Stock events use chronological order and prohibit negative inventory.
 - Depreciation is straight-line from the month following acquisition. Each click posts one eligible installment. Residual value stays on the books. Fiscal budgets are set for the current BS year. Cash flow is a cash and bank movement summary.
@@ -72,7 +74,7 @@ Run `python manage.py verify_books` for company IDs and journal, tax, stock and 
 | Type | Header | Values |
 | --- | --- | --- |
 | party | `name,kind,pan,contact,address` | kind is customer or supplier |
-| product | `name,sku,unit,price,stock,taxable,reorder` | stock and taxable are yes or no, reorder is a whole number |
+| product | `name,sku,unit,price,stock,taxable,reorder` | stock accepts yes or no, taxable accepts yes, no or zero, reorder is a whole number |
 
 ```sh
 python manage.py import_records 1 party contacts.csv --dry-run
@@ -93,6 +95,7 @@ python -m playwright install chromium
 python manage.py check
 python manage.py makemigrations --check --dry-run
 python manage.py test books.tests books.browser
+python manage.py test books.benchmark
 python -m books.concurrency
 ruff check .
 ```

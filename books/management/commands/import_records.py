@@ -37,10 +37,10 @@ class Command(BaseCommand):
             for row in reader:
                 if None in row or None in row.values():
                     raise CommandError(f"Incorrect column count on line {reader.line_num}")
-                if kind == "product" and any(
-                    row[k] not in ["yes", "no"] for k in ("stock", "taxable")
+                if kind == "product" and (
+                    row["stock"] not in ("yes", "no") or row["taxable"] not in ("yes", "no", "zero")
                 ):
-                    raise CommandError(f"Expected yes or no on line {reader.line_num}")
+                    raise CommandError(f"Check stock or VAT treatment on line {reader.line_num}")
                 try:
                     execute(owner.user, company, {**row, "action": kind, "key": str(uuid4())})
                 except (ValueError, IntegrityError) as exc:
