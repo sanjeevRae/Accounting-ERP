@@ -94,3 +94,7 @@ ruff check .
 ```
 
 The browser suite also works with Chromium on PATH. It creates a temporary database and exercises desktop and mobile workflows. The concurrency check uses its own temporary database. The backend is in [books/engine.py](books/engine.py), browser code in [static](static), and the request boundary in [books/views.py](books/views.py).
+
+## Developer
+
+ERP developer: Sanjeev Rai
