@@ -235,6 +235,105 @@ class BrowserTests(StaticLiveServerTestCase):
             self.assertFalse(errors)
             browser.close()
 
+    def test_migration_center(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(9000)
+            page.goto(self.live_server_url)
+
+            def click(dest):
+                page.locator(f'[data-go="{dest}"]:visible').first.click()
+
+            def upload(selector, content):
+                page.set_input_files(
+                    selector, dict(name="file.csv", mimeType="text/csv", buffer=content.encode())
+                )
+
+            click("auth:register")
+            page.fill("[name=username]", "mover")
+            page.fill("[name=password]", "Example-Secret-739!")
+            page.fill("[name=name]", "House")
+            page.locator("form button.primary").click()
+            click("finance")
+            click("tab:Opening balances")
+            click("migrate")
+            page.select_option("#importSource", "Tigg")
+            page.locator("[data-sheet=balances] summary").click()
+            upload(
+                "[data-sheet=balances] input[type=file]", "Account title,Dr,Cr\nCash,10,\n3000,,10"
+            )
+            expect(page.locator("[data-sheet=balances] summary")).to_contain_text("file.csv")
+            page.click("[data-step=ledgers]")
+            expect(page.locator("[data-ledger=Cash]")).to_have_value("1000")
+            page.click("[data-step=save]")
+            expect(page.locator("#toast")).to_contain_text("Checkpoint")
+            click("close")
+            click("historyImport")
+            page.click("[data-job]")
+            page.click("[data-job-action=restore]")
+            expect(page.locator("[data-sheet=balances] summary")).to_contain_text("Recovered")
+            page.click("[data-step=preview]")
+            page.click("[data-step=post]")
+            page.get_by_text("Compare balances", exact=True).click()
+            expect(page.locator("dialog")).to_contain_text("All posted opening balances match")
+            page.fill("#undoReason", "Rehearsal")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.click("#undoOpening")
+            expect(page.locator("dialog")).to_contain_text("voucher(s) reversed")
+            self.assertFalse(errors)
+            browser.close()
+
+    def test_history_center(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(9000)
+            page.goto(self.live_server_url)
+
+            def click(dest):
+                page.locator(f'[data-go="{dest}"]:visible').first.click()
+
+            click("auth:register")
+            page.fill("[name=username]", "history")
+            page.fill("[name=password]", "Example-Secret-739!")
+            page.fill("[name=name]", "Books")
+            page.locator("form button.primary").click()
+            click("finance")
+            click("tab:Opening balances")
+            click("historyImport")
+            page.set_input_files(
+                "#historyUpload",
+                dict(
+                    name="journal.csv",
+                    mimeType="text/csv",
+                    buffer=b"id,day,kind,total,vat,account,debit,credit,memo\nJ1,2024-01-02,journal,10,0,1000,10,,Capital\nJ1,2024-01-02,journal,10,0,3000,,10,Capital",
+                ),
+            )
+            page.set_input_files(
+                "#closingUpload",
+                dict(
+                    name="tb.csv",
+                    mimeType="text/csv",
+                    buffer=b"code,debit,credit\n1000,10,\n3000,,10",
+                ),
+            )
+            page.click("#queueHistory")
+            page.click("[data-job-action=step]")
+            expect(page.locator("#jobDetail")).to_contain_text("All source closing balances match")
+            page.get_by_text("Inspect converted lines and ledger mappings").click()
+            expect(page.locator("#mappedHistory")).to_contain_text("Capital")
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.click("[data-job-action=start]")
+            page.click("[data-job-action=step]")
+            expect(page.locator("#jobDetail")).to_contain_text("complete")
+            self.assertFalse(errors)
+            browser.close()
+
     def test_migration(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))

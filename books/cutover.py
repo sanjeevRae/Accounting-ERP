@@ -66,6 +66,10 @@ class Plan:
         self.vouchers = []
         self.counts = Counter()
         self.numbers = Counter()
+        if set(data.get("files", {})) & {"balances", "stock", "bills", "advances", "assets"}:
+            from django.db.models import Count
+
+            self.numbers.update(dict(c.document_set.values_list("kind").annotate(n=Count("id"))))
         self.expected = {}
         self.mapping = data.get("files", {}).get("balances", {}).get("ledgers", {})
         require(
@@ -87,10 +91,23 @@ class Plan:
                 raise ValueError(f"{at} • {exc}") from exc
         if self.vouchers or self.expected:
             require(self.mapping.keys() <= self.source_codes, "Remove unused ledger mappings.")
+            # Compensated openings leave an audit trail and retain their original numbers.
+            prior = c.document_set.all()
+            undone = prior.filter(data__has_key="opening_undo")
             require(
-                not c.lock and not c.document_set.exists(),
+                not c.lock
+                and not prior.exclude(data__has_key="opening_undo")
+                .exclude(pk__in=undone.values("reversal_of_id"))
+                .exists(),
                 "Opening balances need a company with no vouchers or period locks. Use a new company.",
             )
+            if prior.exists():
+                from django.db.models import Max
+
+                require(
+                    self.day >= prior.aggregate(d=Max("day"))["d"],
+                    "Choose the same or a later cutover date after reversal.",
+                )
             self.finish()
         self.summary = dict(
             day=str(self.day),
@@ -105,7 +122,7 @@ class Plan:
         )
         self.digest = hashlib.sha256(
             json.dumps(
-                [c.pk, c.name, c.pan, c.review_journals, self.summary, data["files"]],
+                [c.pk, c.name, c.pan, c.review_journals, self.numbers, self.summary, data["files"]],
                 sort_keys=True,
                 ensure_ascii=False,
             ).encode()
@@ -140,9 +157,16 @@ class Plan:
         name = field(row, "name", 120)
         unique(self.contacts, name.casefold())
         kind = row["kind"].casefold()
-        if kind in ("debtor", "sundry debtors"):
+        if kind in ("debtor", "debtors", "sundry debtors", "trade debtors", "customers"):
             kind = "customer"
-        if kind in ("creditor", "sundry creditors", "vendor"):
+        if kind in (
+            "creditor",
+            "creditors",
+            "sundry creditors",
+            "vendor",
+            "trade creditors",
+            "suppliers",
+        ):
             kind = "supplier"
         require(kind in ("customer", "supplier"), "Choose customer or supplier.")
         limit = number(row, "limit") if row.get("limit") else None
@@ -433,4 +457,120 @@ def commit(company, user, data):
     message = f"Imported {sum(plan.counts.values())} rows from {plan.source} · {plan.day} · {plan.digest[:12]}"
     if reviewer:
         message += f" · Reviewed by {reviewer.user.username}"
-    return message, {"migration": receipt}
+    return message, {"migration": receipt, "opening_accounts": plan.summary["balances"]}
+
+
+def comparison(company, digest):
+    """Compare immutable import entries with reviewed source totals, showing any drift separately."""
+    event = company.event_set.get(result__migration__digest=digest)
+    docs = company.document_set.filter(data__migration=digest)
+    expected = {k: v for k, _, v in event.result.get("opening_accounts", [])}
+
+    def totals(q):
+        return {k: v for k, v in q.values_list("account__code").annotate(total=Sum("amount")) if v}
+
+    posted = totals(Entry.objects.filter(document__in=docs))
+    current = totals(Entry.objects.filter(document__company=company))
+    rows = [
+        [k, expected.get(k, 0), posted.get(k, 0), current.get(k, 0)]
+        for k in sorted(expected.keys() | posted.keys() | current.keys())
+    ]
+    reversed_count = docs.filter(reversal__isnull=False).count()
+    valid = (
+        bool(expected)
+        and posted == expected
+        and docs.count() == event.result["migration"]["vouchers"]
+    )
+    eligible = (
+        valid
+        and not reversed_count
+        and not company.lock
+        and not company.event_set.filter(pk__gt=event.pk).exists()
+        and posted == current
+    )
+    return dict(
+        rows=rows,
+        available=bool(expected),
+        matches=valid,
+        eligible=eligible,
+        reversed=reversed_count,
+    )
+
+
+def rollback(company, user, data):
+    """Only an untouched financial opening may be unwound as a unit. Keep every source document."""
+    digest = field(data, "digest", 64)
+    require(
+        not settings.DEMO and comparison(company, digest)["eligible"],
+        "Only the latest untouched opening can be reversed. Check locks, later activity and the original receipt.",
+    )
+    reason = field(data, "memo", 200)
+    docs = company.document_set.filter(data__migration=digest).order_by("-id")
+    require(
+        not Entry.objects.filter(document__in=docs, cleared__isnull=False).exists()
+        and not docs.filter(settlements__isnull=False).exists(),
+        "Resolve dependent payments and clearance first.",
+    )
+    base = company.document_set.filter(kind="reversal").count()
+    originals = list(docs)
+    undo = [
+        Document(
+            company=company,
+            author=user,
+            number=f"{PREFIX['reversal']}-{base + n:05d}",
+            kind="reversal",
+            day=d.day,
+            reversal_of=d,
+            party_id=d.party_id,
+            memo=reason,
+            total=d.total,
+            tax=d.tax,
+            data=dict(issuer=d.data["issuer"], original=d.number, opening_undo=digest),
+        )
+        for n, d in enumerate(originals, 1)
+    ]
+    Document.objects.bulk_create(undo, batch_size=250)
+    targets = {d.reversal_of_id: d.pk for d in undo}
+    entries = Entry.objects.filter(document__in=docs).values_list(
+        "document_id", "account_id", "amount"
+    )
+    Entry.objects.bulk_create(
+        [
+            Entry(document_id=targets[doc], account_id=account, amount=-amount)
+            for doc, account, amount in entries
+        ],
+        batch_size=500,
+    )
+    moves = Movement.objects.filter(document__in=docs)
+    Movement.objects.bulk_create(
+        [
+            Movement(
+                document_id=targets[m.document_id],
+                warehouse=m.warehouse,
+                product_id=m.product_id,
+                quantity=-m.quantity,
+                value=-m.value,
+            )
+            for m in moves
+        ],
+        batch_size=500,
+    )
+    require(
+        not Entry.objects.filter(document__company=company)
+        .values("account_id")
+        .annotate(net=Sum("amount"))
+        .exclude(net=0)
+        .exists(),
+        "Opening reversal does not balance.",
+    )
+    require(
+        not Movement.objects.filter(document__company=company)
+        .values("product_id", "warehouse")
+        .annotate(q=Sum("quantity"), v=Sum("value"))
+        .exclude(q=0, v=0)
+        .exists(),
+        "Opening stock reversal does not balance.",
+    )
+    return f"Reversed opening {digest[:12]} · {reason}", dict(
+        opening_undone=digest, count=len(undo)
+    )

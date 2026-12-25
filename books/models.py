@@ -464,3 +464,24 @@ class MailJob(models.Model):
     invoice = models.ForeignKey(Document, on_delete=models.PROTECT, null=True)
     attempt = models.ForeignKey(AccessAttempt, on_delete=models.CASCADE, null=True)
     author = models.ForeignKey(User, on_delete=models.PROTECT, null=True)
+
+
+class ImportRun(Owned):
+    """Bounded encrypted files for a cutover draft or reviewed history replay."""
+
+    owner = models.ForeignKey(Membership, on_delete=models.CASCADE, related_name="import_runs")
+    key = models.UUIDField(unique=True)
+    mode = models.CharField(max_length=16)
+    source = models.CharField(max_length=50)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+    state = models.CharField(max_length=16, db_index=True)
+    encrypted = models.BinaryField(default=bytes)
+    digest = models.CharField(max_length=64)
+    total = models.PositiveIntegerField(default=0)
+    done = models.PositiveIntegerField(default=0)
+    version = models.PositiveBigIntegerField(default=0)
+    report = models.JSONField(default=dict)
+    reviewer = models.ForeignKey(Membership, on_delete=models.SET_NULL, null=True, related_name="+")
+    approved = models.DateTimeField(null=True)
+    error = models.CharField(max_length=450, blank=True)

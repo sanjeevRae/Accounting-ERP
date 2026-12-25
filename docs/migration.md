@@ -1,17 +1,17 @@
 # Moving a business to Khata
 
-This is a balance-forward migration in NPR. Use a private staging company and synthetic or approved test data first. Keep the source system, original exports, backup and audit reports available for prior-period enquiries. A spreadsheet exported by another ERP can be mapped in the wizard. See [historical vouchers](#historical-vouchers) for the separate CSV workflow. Proprietary database files, native vendor invoice sequences and foreign-currency open items need separate work.
+Start with an NPR opening, voucher history, or both in sequence. Try the [practice files](import-examples/README.md) in a fresh company. Use a private staging company and synthetic or approved test data first. Keep the source system, original exports, backup and audit reports available for prior-period enquiries. A spreadsheet exported by another ERP can be mapped in the wizard. See [historical vouchers](#historical-vouchers) for the separate CSV workflow. Proprietary database files, native vendor invoice sequences and foreign-currency open items need separate work.
 
 ## Before the first import
 
-1. Back up the installation. Install the pinned requirements, apply Django migrations through 0017 and deploy the updated static files together. Use the [VPS guide](vps.md) for production packaging.
+1. Back up the installation. Install the pinned requirements, apply Django migrations through 0018 and deploy the updated static files together. Use the [VPS guide](vps.md) for production packaging.
 2. Agree on a cutover date with the accountant. Prefer the day after an approved fiscal close. Keep the source read-only after the final export. Export the closing **balance sheet trial balance** including retained earnings, all banks, cash, VAT, TDS and control balances. Omit headers above the column titles, totals, zero lines, subtotals and closing income and expense lines. Do not drop a nonzero profit or loss. Close it in the source first.
 3. Export outstanding bills, unused advances, stock by location at carrying value and the asset register. Keep supplier invoices and customer invoices separate from advances. Make a list of uncleared cheques and deposits and reconcile each bank. Opening cash and bank balances are ledger amounts. Outstanding instruments are not reconstructed automatically.
 4. Create a new company for financial balances. A company with existing vouchers or period locks can still import new master records. Existing master records are never overwritten. Review the business name and account codes. Add a second accountant if the journal review policy is on.
 
 ## Using the wizard
 
-Open **Finance desk → Opening balances → Import data** as owner, or **Settings → Import data**. Shared demo mode disables file imports. Select the source label for the receipt and an AD cutover date. Download the template for each relevant section. Import only new records. Existing contacts, SKUs and locations can be referenced without uploading them again.
+Open **Finance desk → Opening balances → Import data** as owner, or **Settings → Import data**. Shared demo mode disables file imports. Select the source profile before uploading files and an AD cutover date. Download the template for each relevant section. Import only new records. Existing contacts, SKUs and locations can be referenced without uploading them again.
 
 Use UTF-8 CSV, tab-separated text, or one visible worksheet per XLSX. The heading row comes first. Use plain values, AD dates in YYYY-MM-DD and identifiers stored as text so leading zeros survive. Monetary amounts are in NPR with up to two decimal places. List quantities to three decimal places. Omit currency signs. Remove formulas, merged report headings, hidden rows, macros and extra sheets. Limits are 5,000 rows across files per request, 60 columns per file, 1.5 MB combined converted text, and 8 MB uncompressed per workbook. Split master records across requests if needed. Financial details and trial balance must fit together in a single request.
 
@@ -59,27 +59,62 @@ The importer checks customer dues against 1100, inventory against 1200, supplier
 
 Compare **Reports → Trial balance**, **Reconciliation**, **Aging bands**, **Statements**, **Books & tax → VAT summary**, each bank, stock cards and **Payroll & assets → Assets** with signed source reports. Check each open item by original reference. Run `python manage.py verify_books` before recording live transactions. Test collection, payment, stock sale, depreciation, reversal and year-end on a separate rehearsal copy.
 
+## Source profiles and supported data
+
+Select **Finance desk → Opening balances → Migration center**. **Settings → Import voucher history** opens the same center. Choose **Opening balances & records** to import masters and opening amounts. Select your source before uploading. The mapping rules are deterministic. Each row below lists examples of headings the corresponding profile recognizes. Export names, formats and conventions vary by version.
+
+| Source | Examples of suggested opening columns | Historical exports |
+| --- | --- | --- |
+| Tally 7.2, ERP 9 and Prime | Name of ledger, Parent, Part number, Godown name, Pending balance | Supported Tally XML subset or spreadsheets |
+| BUSY | Account name, Acc group, Item alias, Material centre, Pending amt | Spreadsheet with voucher numbers, dates, type, tax, totals and details |
+| Marg ERP 9 | Ledger, Ledger group, Product ID, Sale rate per unit, Balance qty | Spreadsheet |
+| Swastik | Ledger description, Product short name, Godown description, PAN VAT no | Spreadsheet with AD dates |
+| Tigg | Contact name, Contact type, Item SKU, Selling rate, Amount due | Spreadsheet |
+| Other | Standard template headings or manual mapping | Standard template or mapped headings |
+
+Use **Match ledgers** to check exact account codes, normalized names and common names such as Sundry Debtors. Inspect each suggestion. Unclear or conflicting mappings require correction. Confirm unused source columns explicitly. The source profile cannot certify the vendor format. Archive the original data separately, including information that cannot be represented in Khata.
+
 ## Interruption and correction
 
-The wizard excludes files from saved drafts. Before confirming, keep your input files to reopen them if interrupted. A failed write rolls back the whole request. If the response is lost, retry the same confirmation or reload and inspect **Finance desk → Opening balances** for the receipt and the **Audit trail** before posting again. The latest 20 receipts are shown. An imported opening voucher carries the batch identifier. Reposting financial openings to a populated company is blocked.
+**Save checkpoint** stores the converted opening files and column selections encrypted under the installation key and your company membership. Wait for confirmation. Each save creates a separate snapshot. Open **Migration center → Resume → Resume opening** to continue. Check the cutover date and mappings again. Keep independent copies of the original files. Files selected since your last save must be selected again. Discard old snapshots once verified. Unfinished drafts, paused jobs, failed jobs and pending reviews are removed from the active list and their payloads purged by the worker after seven days of inactivity. Protect database backups, which may retain earlier copies. Completed jobs retain the comparison report, voucher references and event trail. No one should send raw books or credentials in chat.
 
-There is no one-click rollback after commit. On a failed rehearsal, resolve mapping problems and repeat in a new clean staging company. For a live correction, have the owner review any necessary reversing entries with the accountant, reconcile 3300, and preserve the audit trail. Never restore an old database over newer postings. Do not run duplicate transactions in both systems after cutover.
+Opening imports commit together. A failed write rolls back the request. If the response is lost, retry the same confirmation or inspect the latest 20 receipts under **Finance desk → Opening balances** and the audit trail before submitting again.
+
+Select **Compare** on a recent financial receipt to see the original mapped balances, actual imported amounts, differences and current balances. Earlier releases may lack a source snapshot. The owner can **Reverse financial opening** after entering a reason and confirming only if the opening is the latest untouched event in an unlocked company. Khata creates compensating entries for every imported voucher at the opening date and checks that all account and stock balances return to zero. Original documents, audit history, contacts, accounts, products and warehouses remain. Correct the financial files and import only the financial sections again on the same or a later date. After further activity use reviewed corrections or a separate restore rehearsal. Never restore an old backup over newer postings.
 
 ## Historical vouchers
 
-Use **Settings → Import voucher history** in a private company. Download the UTF-8 CSV template, retain the headings in order, and prepare 100 vouchers or fewer with at most 500 lines and 1.5 MB per batch. Match existing contacts by exact name and products by SKU. Keep source IDs unique across the company, including previous files. Import in chronological order, starting strictly after any financial opening. Never replay transactions already reflected in opening balances. Close open registers first. Normal stock, purchase approval, period and credit rules apply.
+1. Finish master records first. Keep the source read-only during cutover. Close registers, pause automated postings and exclude concurrent data entry. Reconcile bank and inventory history first. Use transactions **strictly after** the opening date, in chronological order. If replaying all available history, begin with the prior balances needed to support it. Never count a voucher in both history and opening balances.
+2. The owner selects a source and uploads chronological CSV, TSV, values-only XLSX or supported Tally voucher XML in **Migration center**. Use one file per job, up to 1.5 MB, 5,000 data lines, 100 lines per voucher and 3 MB after normalization. Split larger exports between complete vouchers. Review one job at a time. Unique source IDs must be grouped together and remain unique across files and types. Prefix overlapping series consistently, including settlement references.
+3. Supply an independent **Source closing trial balance** in CSV or TSV for the end of that file. Include all nonzero balance sheet, income and expense accounts. Use `code,debit,credit`, one positive side per line, and match names or codes to the chart. Missing or extra amounts block posting. With no closing file, review every projection manually. The source closing balance report and voucher totals are different checks.
+4. **Check history** sends the job to the worker. A trial replay uses the posting engine inside a rolled-back transaction. Database sequence IDs can advance. Review the comparison, references and **Inspect converted lines and ledger mappings** before accepting. Check payment terms, stock, discounts, VAT, withholding and cash accounts. Download the comparison for your records.
+5. If journal review is required, a separate unrestricted accountant opens the same job, checks the figures and selects **Approve history**. The owner starts within 30 minutes. Approval and current roles are checked again before posting. If the source or books change, recheck before beginning.
+6. The owner chooses **Post reviewed history**. The worker posts up to 50 vouchers per batch, never splitting a voucher. Each committed batch is saved with its checkpoint and source IDs. You may close the browser. Reopen **Migration center** to monitor progress or pause between batches. Restarting the worker continues after the last committed batch. A crash inside a transaction rolls back that batch.
+7. If an error occurs, examine the batch count and message. Completed batches stay posted. Reconcile them before resuming or preparing the remaining source rows. An intervening change to the books blocks the old plan. Discarding files does not reverse postings. For a correction use **Control desk → Policies → Reverse import** on affected history batches, newest first, then use distinct replacement IDs. Always run `python manage.py verify_books` and check the trial balance, stock, tax ledgers, receivables and payables by original reference after each job.
 
-Use one row per line and repeat the first eleven columns for every line of the same voucher. Keep each voucher together. Use AD dates in YYYY-MM-DD, NPR amounts and a total including VAT. Enter zero VAT explicitly when applicable.
+For an installation without a worker, **Process next step** handles individual small checks and posting steps. The **Small CSV import** path is the earlier interactive preview and approval workflow for up to 100 vouchers and 500 lines per file. It retains its own template and approval code. Use the queue for the extended template and independent closing comparison.
 
-| Kind | Data |
+### History template
+
+The migration center suggests tabular headings such as Voucher No, Voucher Type, Date, Invoice Total and VAT Amount. Rename ambiguous or extra columns explicitly in a working copy. Keep the original export. Every voucher needs `id,day,kind,total,vat` including explicit zero VAT when applicable. Enter AD dates, positive amounts and NPR document totals including VAT. Repeat the header values on each detail row. Enter a memo for journals, expenses, treasury entries, assets, returns and adjustments. Use exact party names and item SKUs.
+
+| Kind | Additional fields and meaning |
 | --- | --- |
-| sale, purchase | Enter party, optional due date, warehouse, pricing (exclusive or inclusive), SKU, quantity, price and optional discount. Use the supplier bill reference as the purchase ID. Enter lot and purchase dates for tracked stock. |
-| pos | Use the same item fields, a cash or bank ledger code and an optional customer. |
-| receipt, payment | Enter party and cash or bank ledger code. Each allocation uses the source ID of a previously replayed bill in against and its amount in amount. |
-| journal | Provide a memo and account code with either debit or credit on each line. Control accounts must use the relevant voucher instead. |
+| sale, purchase | party, due, warehouse, pricing, sku, qty, price, discount. Optional lot, manufactured, expiry for tracked stock. For foreign invoices repeat currency and fx_rate in NPR per foreign unit. Price and discount are in the invoicing currency. The purchase ID is the bill reference. |
+| pos | Item lines and cash ledger, optional customer. One tender only. |
+| receipt, payment | party, cash, against and amount per allocation. Use source IDs or matching active opening references. Repeat total tds across allocations. Optional actual for a single foreign bill is net NPR transferred. |
+| journal | One ledger account per row with debit or credit. Use dedicated vouchers for control accounts. |
+| advance, apply | Enter party and total. For advance supply cash. For apply supply advance and against source IDs. |
+| credit, debit | One returned SKU per note, qty, original ID in against, party, cash for refunds and lot if needed. |
+| expense | account, cash, optional tds and pricing of none, inclusive or exclusive. |
+| writeoff | party, against, account and reason in memo. |
+| funds | cash, purpose and destination for Transfer. Also supports Capital, Drawings, Borrow and principal-only Repay. |
+| tax_payment | cash and purpose of VAT, TDS or TDS recovery. Total includes any VAT credit offset. |
+| asset, depreciation, disposal | For asset use cash, life in months and residual. Depreciation references the asset ID in against. Disposal uses against, cash, original cost in total and sale proceeds in amount. |
+| transfer | sku, qty, source warehouse, destination warehouse and carrying cost in total. |
 
-Review the original IDs, assigned numbers, VAT, totals and net ledger changes. Preview uses the posting service inside a rolled-back transaction. PostgreSQL internal sequence IDs may advance. With journal approval enabled, a different accountant previews the identical file and generates an approval code valid for 30 minutes. Only the owner can commit. The server replays and rechecks the file under a company lock. A mismatch rolls back the batch. Keep the original export and reconcile after each file. Corrections use owner reversals and distinct replacement IDs.
+### Tally XML boundaries
 
-This template does not import native backups, cancellation history, vendor-specific audit records, attachments, TDS settlements, mixed tenders or foreign currencies. Verify each vendor export separately. Use an isolated rehearsal company and an independently verified backup for whole-migration rollback.
+Use separate master and voucher exports. Vouchers need plain NPR signed amounts with debits negative, dates in YYYYMMDD and distinct voucher numbers. The converter handles simple item sales and purchases, ledger journals, two-account contra entries, receipts and payments with explicit against-reference allocations. Use exact contact names, unique item names or SKUs and matching units. Confirm the mapped cash or bank ledger. Supply explicit due dates for credit terms. With no due date, the posting date is used. Check the preview before accepting.
 
-See [Import corrections](control-desk.md#import-corrections) for atomic reversals of newly imported history batches. Preserve a verified pre-import backup for opening imports.
+Convert complex discounts, tracking details, additional charges and unsupported XML vouchers to supported spreadsheet rows only after reconciliation. Cancelled vouchers, prior audit changes, attachments, handwritten numbering, proprietary databases, historical payroll and detailed loan schedules cannot be recreated automatically. Preserve these in the original read-only system. Real customer exports, local reporting requirements and external signoff remain necessary before moving a live business.

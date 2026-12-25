@@ -1,6 +1,6 @@
 "use strict";
 
-async function migrationWizard() {
+async function migrationWizard(saved = null) {
   const cid = S.company.id,
     owner = ownerOnly();
   const request = (action, fields = {}) => api({ action, cid, ...fields });
@@ -46,6 +46,7 @@ async function migrationWizard() {
   const sources = [
     "Spreadsheet",
     "Tally 7.2",
+    "Tally ERP 9",
     "TallyPrime",
     "BUSY",
     "Marg ERP 9",
@@ -67,7 +68,7 @@ async function migrationWizard() {
     `<section class="migration">
     <div id="fileStep">
     <h3>1 · Select exports for ${esc(S.company.name)}</h3>
-    <p>Use one values-only XLSX, UTF-8 CSV or TSV per section. For Tally contacts you can also select ledger master XML. Use AD dates and NPR. Select the source for your audit receipt.</p>
+    <p>Use one values-only XLSX, UTF-8 CSV or TSV per section. For Tally contacts you can also select ledger master XML. Use AD dates and NPR. Choose your source before selecting files to suggest matching headings.</p>
     <div class="fields"><label>Source${choose("importSource", Object.fromEntries(sources.map((s) => [s, s])), sources[0])}</label>
     <label>Cutover date<input type="date" id="importDay" value="${S.today}" max="${S.today}"></label></div>
     <h3>New records</h3>${Object.keys(labels).slice(0, 4).map(group).join("")}
@@ -78,8 +79,8 @@ async function migrationWizard() {
       ["Code", "Account", "Class"],
       S.accounts.map((a) => ["", esc(a.code), esc(a.name), esc(a.kind)]),
     )}</details>
-    <p>Up to 5,000 data rows and 1.5 MB combined. Files are excluded from drafts. Closing this window clears your selection.</p>
-    <footer><button type="button" data-step="preview" class="primary">Preview import</button></footer>
+    <p>Up to 5,000 data rows and 1.5 MB combined. Save an encrypted checkpoint to resume your files and mappings for seven days. Unsaved selections are cleared on close.</p>
+    <footer>${button("Migration center", "historyImport")}<button type="button" data-step="save">Save checkpoint</button><button type="button" data-step="preview" class="primary">Preview import</button></footer>
     </div>
     <div id="reviewStep" hidden></div>
     <div class="error" role="alert"></div>
@@ -173,7 +174,11 @@ async function migrationWizard() {
             text: new TextDecoder("utf-8", { fatal: true }).decode(bytes),
           };
         }
-        const result = await request("import_columns", { sheet, ...source });
+        const result = await request("import_columns", {
+          sheet,
+          source: $("#importSource").value,
+          ...source,
+        });
         if (input.files[0] !== file) return;
         sheets[sheet] = { text: source.text, ...result };
         map(box, sheet);
@@ -185,11 +190,31 @@ async function migrationWizard() {
       }
     };
   }
-  function collect() {
+  if (saved) {
+    $("#importDay").value = saved.day;
+    $("#importSource").value = saved.source;
+    for (const [sheet, f] of Object.entries(saved.files)) {
+      if (!Object.hasOwn(labels, sheet)) continue;
+      const box = root.querySelector('[data-sheet="' + sheet + '"]');
+      const info = await request("import_columns", {
+        sheet,
+        text: f.text,
+        source: saved.source,
+      });
+      if (!root.isConnected) return;
+      sheets[sheet] = { ...info, ...f };
+      map(box, sheet);
+      const skip = box.querySelector("input[type=checkbox]");
+      if (skip) skip.checked = !!f.ignore?.length;
+      box.querySelector("summary small").textContent = "Recovered";
+      if (sheet === "balances" && f.ledgers) await matchLedgers(f);
+    }
+  }
+  function collect(checkpoint = false) {
     const files = {};
     for (const box of root.querySelectorAll("[data-sheet]")) {
-      if (!box.querySelector("input").files.length) continue;
       const sheet = box.dataset.sheet;
+      if (!box.querySelector("input").files.length && !sheets[sheet]) continue;
       if (!sheets[sheet]) throw Error("Check the file for " + labels[sheet][0]);
       const { headers, text, warning } = sheets[sheet];
       const mapping = Object.fromEntries(
@@ -198,9 +223,21 @@ async function migrationWizard() {
           .map((el) => [el.dataset.field, el.value]),
       );
       const ignore = headers.filter((h) => !Object.values(mapping).includes(h));
-      if (ignore.length && !box.querySelector("input[type=checkbox]")?.checked)
+      if (
+        !checkpoint &&
+        ignore.length &&
+        !box.querySelector("input[type=checkbox]")?.checked
+      )
         throw Error("Review unused columns in " + labels[sheet][0]);
-      files[sheet] = { text, mapping, ignore, warning: warning || "" };
+      files[sheet] = {
+        text,
+        mapping,
+        ignore:
+          checkpoint && !box.querySelector("input[type=checkbox]")?.checked
+            ? []
+            : ignore,
+        warning: warning || "",
+      };
       if (sheet === "balances") {
         const ledgers = $$("[data-ledger]").filter(
           (el) => el.value && el.value !== el.dataset.ledger,
@@ -258,29 +295,20 @@ async function migrationWizard() {
       if (b.dataset.step === "back") {
         review.hidden = true;
         first.hidden = false;
+      } else if (b.dataset.step === "save") {
+        const snapshot = collect(true);
+        const result = await request("import_save", {
+          payload: snapshot,
+          source: snapshot.source,
+          mode: "draft",
+          key: crypto.randomUUID(),
+        });
+        toast("Checkpoint #" + result.id + " saved in Migration center");
       } else if (b.dataset.step === "ledgers") {
         const { files } = collect();
         if (!files.balances)
           throw Error("Select an opening trial balance first.");
-        const { ledgers } = await request("import_ledgers", {
-          files: { balances: files.balances },
-        });
-        const targets = S.accounts.filter(
-          (a) =>
-            ["Asset", "Liability", "Equity"].includes(a.kind) &&
-            a.code !== "3300",
-        );
-        const defaults = new Map(
-          targets.flatMap((a) => [
-            [a.code, a.code],
-            [a.name.toLowerCase(), a.code],
-          ]),
-        );
-        const unique = [...new Set(ledgers)];
-        $("#ledgerMapping").innerHTML =
-          `<p>Enter the Khata code beside each source ledger. Multiple same-side balances can share a code. Check suggested matches against your chart.</p>
-          <datalist id="accountCodes">${targets.map((a) => `<option value="${esc(a.code)}">${esc(a.name)}</option>`).join("")}</datalist>
-          <div class="fields">${unique.map((k) => `<label>${esc(k)}<input data-ledger="${esc(k)}" list="accountCodes" value="${esc(defaults.get(k.toLowerCase()) || "")}" placeholder="Khata code"></label>`).join("")}</div>`;
+        await matchLedgers(files.balances);
       } else if (b.dataset.step === "preview") {
         payload = collect();
         preview = await request("import_preview", payload);
@@ -303,8 +331,7 @@ async function migrationWizard() {
           approval: $("#approval")?.value.trim() || "",
         };
         const { migration: r } = await request("import_commit", submission);
-        review.innerHTML = `<h3>Import complete</h3><div class="notice">${esc(r.source)} · ${esc(r.day)} · ${sum(Object.values(r.counts))} rows · ${r.vouchers} vouchers<br>Receipt ${esc(r.digest.slice(0, 12))}</div>
-          <p>Compare the trial balance, outstanding bills, inventory and asset values to the original reports. Recent receipts are in Finance desk → Opening balances.</p><footer>${button("Done", "close", "", "primary")}</footer>`;
+        review.innerHTML = `<h3>Import complete</h3><div class="notice">${esc(r.source)} · ${esc(r.day)} · ${sum(Object.values(r.counts))} rows · ${r.vouchers} vouchers<br>Receipt ${esc(r.digest.slice(0, 12))}</div><footer>${r.vouchers ? button("Compare balances", "openingReport:" + r.digest) : ""}${button("Done", "close", "", "primary")}</footer>`;
         await refresh();
       }
       if (root.isConnected && b.dataset.step !== "ledgers") modal.scrollTop = 0;
@@ -314,6 +341,21 @@ async function migrationWizard() {
       b.disabled = false;
     }
   });
+  async function matchLedgers(file) {
+    const { ledgers, suggestions } = await request("import_ledgers", {
+      files: { balances: file },
+    });
+    const targets = S.accounts.filter(
+      (a) =>
+        ["Asset", "Liability", "Equity"].includes(a.kind) && a.code !== "3300",
+    );
+    if (!root.isConnected) return;
+    const unique = [...new Set(ledgers)];
+    $("#ledgerMapping").innerHTML =
+      `<p>Enter the Khata code beside each source ledger. Multiple same-side balances can share a code. Check suggested matches against your chart.</p>
+          <datalist id="accountCodes">${targets.map((a) => `<option value="${esc(a.code)}">${esc(a.name)}</option>`).join("")}</datalist>
+          <div class="fields">${unique.map((k) => `<label>${esc(k)}<input data-ledger="${esc(k)}" list="accountCodes" value="${esc((Object.hasOwn(file.ledgers || {}, k) ? file.ledgers[k] : suggestions[k]) || "")}" placeholder="Khata code"></label>`).join("")}</div>`;
+  }
 }
 
 function historyImport() {

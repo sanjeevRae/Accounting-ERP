@@ -447,6 +447,27 @@ def api(request):
                 from .enterprise import combined
 
                 return JsonResponse(combined(request.user, data))
+            if action in (
+                "import_save",
+                "import_queue",
+                "import_status",
+                "import_lines",
+                "import_start",
+                "import_step",
+                "import_pause",
+                "import_discard",
+                "import_sign",
+                "import_restore",
+                "import_retry",
+            ):
+                from .import_jobs import handle
+
+                return JsonResponse(handle(request.user, data))
+            if action == "opening_report":
+                from .cutover import comparison
+
+                m = book_memberships(request.user).get(company_id=data["cid"], role="Owner")
+                return JsonResponse(comparison(m.company, field(data, "digest", 64)))
             if action in ("history_preview", "history_approve"):
                 from .history import preview
 
@@ -518,13 +539,15 @@ def api(request):
                 if action == "import_schema":
                     return JsonResponse(SCHEMAS)
                 if action == "import_ledgers":
+                    from .profiles import ledger_matches
+
+                    match = ledger_matches(m.company, opening=True)
+                    ledgers = [
+                        field(r, "code", 120)
+                        for _, _, r in records({"balances": data["files"]["balances"]})
+                    ]
                     return JsonResponse(
-                        {
-                            "ledgers": [
-                                field(r, "code", 120)
-                                for _, _, r in records({"balances": data["files"]["balances"]})
-                            ]
-                        }
+                        dict(ledgers=ledgers, suggestions={k: match(k) for k in ledgers})
                     )
                 if action == "import_columns":
                     if data.get("format"):

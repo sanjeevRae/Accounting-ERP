@@ -4,7 +4,7 @@ Use a private staging host first. These instructions assume a supported Linux VP
 
 ## Plan capacity and access
 
-Start a small pilot with two virtual CPUs, 2–4 GiB RAM and persistent SSD storage. This is an initial sizing suggestion. Measure peak payroll, report and backup load with representative data before committing to an SLA. The example limits web and database containers to 512 MiB each. Leave memory for the OS, filesystem cache, proxy, builds and recovery. Docker hosts without cgroup enforcement may ignore the limits.
+Start a small pilot with two virtual CPUs, 2–4 GiB RAM and persistent SSD storage. This is an initial sizing suggestion. Measure peak payroll, report and backup load with representative data before committing to an SLA. The example limits web and database containers to 512 MiB each and the imports worker to 384 MiB. Leave memory for the OS, filesystem cache, proxy, builds and recovery. Docker hosts without cgroup enforcement may ignore the limits.
 
 Use a dedicated domain and DNS pointing to this host. Allow 80 and 443 for Caddy. Limit SSH to trusted administration networks and use SSH keys. Keep 3001 and 5432 private. Install security updates, synchronize system time for authenticator codes and restrict access to logs, backups, Docker and the checkout. Caddy must be the only trusted proxy on this server.
 
@@ -21,7 +21,7 @@ docker compose up -d --wait db
 docker compose run --rm --no-deps web python manage.py migrate --noinput
 docker compose run --rm --no-deps web python manage.py provision owner --company 'My business'
 docker compose run --rm --no-deps web python manage.py check --deploy
-docker compose up -d --wait web
+docker compose up -d --wait web imports
 docker compose ps
 ```
 
@@ -78,11 +78,17 @@ The final command invalidates restored sessions. Compare closed periods, open bi
 
 ## Upgrade and rollback
 
-Schedule downtime for incompatible changes. Record the deployed source revision, archive its image, take a verified backup, review the migration plan on staging and inspect the release checklist. Stop web writes, build the updated image, run migrations once and bring the web service back. Verify health and reconciliation before reopening access. For an incompatible schema rollback restore the prior code and matched backup in isolation. Reconcile transactions entered after the backup separately. SQLite development files are not automatically imported into PostgreSQL.
+Schedule downtime for incompatible changes. Record the deployed source revision, archive its image, take a verified backup, review the migration plan on staging and inspect the release checklist. Pause imports and stop the imports worker before freezing web writes and backing up. Build the updated web image, run migrations once, then bring web and imports back together. Verify health and reconciliation before reopening access. For an incompatible schema rollback restore the prior code and matched backup in isolation. Reconcile transactions entered after the backup separately. SQLite development files are not automatically imported into PostgreSQL.
+
+## Background imports
+
+The `imports` service uses the web image with no published ports and runs `python manage.py process_imports --watch`. Use the same image, PostgreSQL settings, installation key and schema as the web service. Check with `docker compose ps` and `docker compose logs --tail 40 imports`. Select one company for rehearsal and run [the practice migration](import-examples/README.md). A running service can post previously approved batches automatically. Keep it stopped on restored copies until the owner has reviewed outstanding jobs. Review paused and failed jobs under Migration center. Monitor idle queue age and space for encrypted job files and reports. A large preview can take a company lock for the entire trial replay. Schedule migrations outside trading hours.
+
+Back up the installation key separately. Stop the worker before downgrading. The worker also expires inactive checkpoints. If the service is intentionally off, remember that `python manage.py process_imports` drains all pending checks and authorized postings when invoked. It performs real writes. Do not run it as a read-only health probe.
 
 ## Control desk deployment
 
-Use migrations through 0017. During an upgrade pause maintenance and mail timers before stopping writes. Keep mail disabled on restored test copies. Check the queue against provider logs before enabling mail after a production recovery. Ensure `deploy/init.sql` is readable inside the PostgreSQL container (0644 for that SQL file). Keep `.env` at 0600. The database health check connects with the application role. A server with a missing role or an unreadable initialization script should fail the check. If initialization fails, inspect logs and repair the role and ownership with the database administrator before retrying. Preserve any existing database volume.
+Use migrations through 0018. During an upgrade pause maintenance and mail timers before stopping writes. Keep mail disabled on restored test copies. Check the queue against provider logs before enabling mail after a production recovery. Ensure `deploy/init.sql` is readable inside the PostgreSQL container (0644 for that SQL file). Keep `.env` at 0600. The database health check connects with the application role. A server with a missing role or an unreadable initialization script should fail the check. If initialization fails, inspect logs and repair the role and ownership with the database administrator before retrying. Preserve any existing database volume.
 
 `KHATA_IDLE_MINUTES` defaults to 30 and accepts 1 through 480. A device is checked on authenticated requests. Require MFA on all dedicated logins, including portal users, after verifying enrollment and recovery.
 

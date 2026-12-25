@@ -413,6 +413,8 @@ function financeView() {
         "file-input",
         "primary",
       );
+    if (S.write && !S.demo)
+      actions += button("Migration center", "historyImport", "folder-open");
     const codes = [
       "1000",
       "1010",
@@ -435,7 +437,14 @@ function financeView() {
               sum(Object.values(r.counts)),
               r.vouchers,
               esc(r.reviewer || "Owner"),
-              esc(r.digest.slice(0, 12)),
+              r.vouchers
+                ? button(
+                    esc(r.digest.slice(0, 12)) + " · Compare",
+                    "openingReport:" + r.digest,
+                    "",
+                    "link",
+                  )
+                : esc(r.digest.slice(0, 12)),
             ]),
           )
         : "") +

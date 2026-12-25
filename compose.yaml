@@ -60,5 +60,28 @@ services:
       timeout: 5s
       retries: 3
     restart: unless-stopped
+  imports:
+    image: khata-erp:pilot
+    command: ["python","manage.py","process_imports","--watch"]
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      KHATA_SECRET_KEY: ${KHATA_SECRET_KEY:?Set KHATA_SECRET_KEY}
+      KHATA_HOSTS: ${KHATA_HOSTS:?Set KHATA_HOSTS}
+      KHATA_PRODUCTION: "1"
+      KHATA_POSTGRES: "1"
+      PGHOST: db
+      PGUSER: khata
+      PGPASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      PGDATABASE: khata
+    read_only: true
+    mem_limit: 384m
+    pids_limit: 32
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=32m,mode=1777
 volumes:
   ledger:

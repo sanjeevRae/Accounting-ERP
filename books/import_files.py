@@ -73,11 +73,14 @@ def reader_for(content):
     return headers, reader
 
 
-def columns(name, headers):
+def columns(name, headers, source=""):
+    from .profiles import PROFILES
+
+    profile = PROFILES.get(source, {})
     required, optional = SCHEMAS[name]
     mapping = {}
     for key in (required + " " + optional).split():
-        options = {normalized(v) for v in [key, *ALIASES.get(key, [])]}
+        options = {normalized(v) for v in [key, *ALIASES.get(key, []), *profile.get(key, [])]}
         found = [v for v in headers if normalized(v) in options]
         if not found and name == "balances" and key == "code":
             found = [
@@ -98,7 +101,9 @@ def inspect_file(data):
         example = next(reader, [])
         require(len(example) == len(headers), "Check the first data row against the headings.")
         return dict(
-            headers=headers, sample=[v[:100] for v in example], mapping=columns(name, headers)
+            headers=headers,
+            sample=[v[:100] for v in example],
+            mapping=columns(name, headers, data.get("source", "")),
         )
     except csv.Error:
         raise ValueError("Check quotes and column separators.")

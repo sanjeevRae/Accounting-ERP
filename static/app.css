@@ -1641,3 +1641,15 @@ button.bsButton {
 .compact .sheet .bar {
   padding-block: 8px;
 }
+
+.migration progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--green);
+}
+.migration footer {
+  flex-wrap: wrap;
+}
+.migration #mappedHistory {
+  min-width: 0;
+}

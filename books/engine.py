@@ -1139,6 +1139,11 @@ def execute(user, cid, data):
 
         require(role == "Owner", "Only owners manage prices.")
         message = price_rule(c, data)
+    elif action == "opening_undo":
+        from .cutover import rollback
+
+        require(role == "Owner", "Only owners can reverse a financial opening.")
+        message, result = rollback(c, user, data)
     elif action == "import_commit":
         from .cutover import commit
 

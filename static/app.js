@@ -1239,7 +1239,13 @@ function go(dest, el) {
       download($("#loanRows"));
       break;
     case "historyImport":
+      importCenter().catch((e) => toast(e.message));
+      break;
+    case "quickHistory":
       historyImport();
+      break;
+    case "openingReport":
+      openingReport(arg).catch((e) => toast(e.message));
       break;
     case "migrate":
       migrationWizard().catch((e) => toast(e.message));

@@ -168,9 +168,34 @@ def exercise():
 
     assert race(provision_once).count(None) == 3
     assert company.document_set.get(kind="accrual").total == 500
+    from books.import_jobs import handle, step
+
+    day = str(localdate())
+    history = f"id,day,kind,total,vat,account,debit,credit,memo\nM1,{day},journal,10,0,1000,10,,Opening\nM1,{day},journal,10,0,3000,,10,Opening"
+    run = handle(
+        user,
+        dict(
+            cid=company.pk,
+            action="import_save",
+            source="Tigg",
+            text=history,
+            mode="history",
+            key=str(uuid4()),
+        ),
+    )
+    pk = run["id"]
+    step(pk)
+    report = handle(user, dict(cid=company.pk, action="import_status", id=pk))
+    handle(
+        user,
+        dict(cid=company.pk, action="import_start", id=pk, revision=report["report"]["revision"]),
+    )
+    race(lambda _: step(pk))
+    assert company.sourcevoucher_set.filter(reference="M1").count() == 1
+    assert company.importrun_set.get(pk=pk).state == "complete"
     call_command("verify_books")
     print(
-        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references and competing provision adjustments passed."
+        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments and import workers passed."
     )
 
 

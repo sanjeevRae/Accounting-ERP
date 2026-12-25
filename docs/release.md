@@ -4,6 +4,10 @@
 
 The [operating guide](closing.md) covers migration 0017, new financial controls and optional mail delivery. A fresh Compose rehearsal applied all migrations through 0017 to PostgreSQL 17. Both health checks passed and the packaged image contained the worksheet script. Deployment checks retained the two opt-in HSTS warnings. The mail tests use an in-memory backend. Live SMTP credentials and customer recipients were not used. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
 
+## Migration center release
+
+Migration 0018 adds queued history imports and encrypted opening checkpoints. On a fresh PostgreSQL 17 Compose project, web and the imports worker processed the practice files. All eight closing balances matched the source, eight units of stock remained at NPR 400, and the verifier reconciled all five documents. Deployment checks reported the two opt-in HSTS warnings. The [migration guide](migration.md) lists supported file layouts and exclusions. Synthetic tests cover XML conversion, workbook replay, balanced and mismatched closing reports, recovery from an interrupted transaction, retries, reviewer revocation, reimport after opening reversal and cross-batch settlements. Browser checks exercise resuming an opening, posting, comparing, reversing and inspecting converted history. Verify representative real customer exports with an accountant before a production cutover.
+
 ## What was exercised
 
 Read the [operating guide](trading.md) for the new billing workspace and its limits. The test suite covers offline reconnection in an already open tab, browser print content, logo isolation, partial receipts on replay, stock traceability, payroll contributions and a full loan payoff. Printer hardware and native vendor databases require separate validation.
@@ -12,7 +16,7 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 105 tests per database engine on SQLite and PostgreSQL, including seven Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
+| Functional tests | 120 tests per database engine on SQLite and PostgreSQL, including nine Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
 | Term loans | Exercised fixed-payment and equal-principal schedules, date rounding, zero rates, controlled ledgers, concurrent settlement, reversals, isolation and projected cash flow. The browser also verifies that bank match confirmations are excluded from saved drafts. |
 | Migration and treasury | Tested conversion of synthetic Excel and Tally contact XML, preview, approval, rollback, retry, opening offsets, asset disposal, tax carry-forward, grouped matching, finance reports and mobile cutover. Real vendor exports need separate verification. |
 | Account books | Tested account isolation, running balances spanning pages, multiple banks, clearance by date, inclusive tax and notes, rate dates, fractional delivery rounding, write-offs and withholding recovery. The demo day book balanced and the VAT reconciliation difference was zero. |

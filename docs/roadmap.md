@@ -2,6 +2,13 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Migration center
+
+- [x] Add source profiles, Tally XML voucher conversion, ledger suggestions and [practice files](import-examples/README.md). Match all eight source accounts in an isolated Compose rehearsal.
+- [x] Preview historical transactions across batches, compare closing ledgers to an independent trial balance and block mismatches.
+- [x] Add a resumable background worker, encrypted opening checkpoints, inspection of converted lines, owner and reviewer controls and guarded reversal of untouched financial openings.
+- [ ] Rehearse redacted real exports by vendor, version, language and accounting configuration. Keep the source archive for unsupported records and obtain signed reconciliations.
+
 ## Closing and order workflows
 
 See [the operating guide](closing.md) for calculation assumptions and limitations.
@@ -33,7 +40,7 @@ See the [operator guide](trading.md) for usage and limits.
 - [x] Batch and serial movements, expiry checks, supplier comparisons, reorder suggestions and versioned recipes with overhead.
 - [x] Cheque register, exact bank matches, full loan payoff, nested reporting groups and two-project splits on expenses and journals.
 - [x] Daily attendance, leave status, overtime, allowances, contributions at supplied rates and payslips.
-- [x] Reviewed CSV history replay for six voucher kinds, enforceable authenticator policy and password rotation.
+- [x] Reviewed CSV history replay for 18 voucher kinds, enforceable authenticator policy and password rotation.
 
 ## Accounting work plan
 
@@ -114,6 +121,6 @@ The pilot delivers selected workflows across the requested modules. These accept
 | Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts, BS payroll periods and leave accrual |
 | Stock | Tracked opening imports and production, multiple concurrent shipments per order and date-specific lots within a single purchase line |
 | Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |
-| Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and opening batch rollback |
+| Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and correction of openings with later activity |
 | Analysis | Cost classification beyond COGS for break-even, operating-only cash burn and comparisons across heterogeneous charts |
 | Security | Department-level ledger isolation, live login alert verification, production monitoring, off-site and point-in-time recovery, failover, independent security and capacity reviews |

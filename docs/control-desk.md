@@ -1,6 +1,6 @@
 # Control desk operator guide
 
-Open **Control desk** from Management. After upgrading an existing installation, apply migrations through 0017 and deploy the same version of the static files. Existing products keep average costing. Automatic postings, two-step requisitions and bilingual headings start disabled.
+Open **Control desk** from Management. After upgrading an existing installation, apply migrations through 0018 and deploy the same version of the static files. Existing products keep average costing. Automatic postings, two-step requisitions and bilingual headings start disabled.
 
 ## Stock
 
@@ -35,4 +35,4 @@ Open **Control desk** from Management. After upgrading an existing installation,
 
 ## Import corrections
 
-For new history imports, **Policies → Reverse import** posts compensating vouchers from newest to oldest in one transaction. Select the correct batch and an open date. Review the VAT period impact first. Any blocked reversal cancels the entire request. Original vouchers and source IDs remain for audit and cannot be replayed under the same IDs. This feature applies to history batches recorded since this release. Restore a pre-import backup in isolation for opening imports, older batches or a full cutover rehearsal.
+For new history imports, **Policies → Reverse import** posts compensating vouchers from newest to oldest in one transaction. Select the correct batch and an open date. Review the VAT period impact first. Any blocked reversal cancels the entire request. Original vouchers and source IDs remain for audit and cannot be replayed under the same IDs. This feature applies to history batches recorded since this release. For new financial opening receipts, see [guarded opening reversals](migration.md#interruption-and-correction). Restore a pre-import backup in isolation for older batches or a full cutover rehearsal.
