@@ -1487,3 +1487,134 @@ code {
     display: none;
   }
 }
+
+.billStats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.billStats article {
+  padding: 18px;
+}
+.billStats strong {
+  display: block;
+  font-size: clamp(16px, 1.4vw, 24px);
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.billStats small {
+  color: var(--muted);
+}
+.billStats article:first-child {
+  background: #075e50;
+  color: white;
+}
+.billStats article:first-child small {
+  color: #c3efe5;
+}
+.lotFields {
+  border-left: 2px solid #078568;
+  padding: 8px;
+}
+@media (max-width: 960px) {
+  .billStats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .billStats article {
+    padding: 12px;
+  }
+}
+#billReceipt {
+  display: none;
+}
+@media print {
+  body:has(#billReceipt) dialog[open] {
+    display: none !important;
+  }
+  body:has(#billReceipt) dialog::backdrop {
+    display: none !important;
+  }
+  #billReceipt {
+    display: block;
+    color: black;
+    background: white;
+    font:
+      12pt/1.45 Arial,
+      sans-serif;
+    overflow-wrap: anywhere;
+  }
+  #billReceipt.thermal58 {
+    width: 48mm;
+    font-size: 9pt;
+  }
+  #billReceipt.thermal80 {
+    width: 70mm;
+    font-size: 10pt;
+  }
+  #billReceipt section {
+    padding: 5px 0;
+    break-inside: avoid;
+  }
+  .billPair {
+    display: flex;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .billPair b {
+    text-align: right;
+  }
+}
+
+label:has(> .bsButton) {
+  position: relative;
+}
+button.bsButton {
+  position: absolute;
+  right: 0;
+  top: 0;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  font-size: 11px;
+}
+
+.skuLabel {
+  text-align: center;
+  color: black;
+  break-inside: avoid;
+}
+.skuLabel b {
+  display: block;
+  margin-bottom: 6px;
+}
+@media print {
+  dialog:has(.skuLabel) header {
+    display: none;
+  }
+}
+
+@media screen {
+  form[data-type="pos"] footer {
+    position: sticky;
+    bottom: 0;
+    background: white;
+    padding: 10px 0;
+    margin-top: 8px;
+  }
+  form[data-type="pos"] > .fields {
+    gap: 12px;
+  }
+}
+@media screen and (min-width: 900px) {
+  dialog.wide:has(form[data-type="pos"]) {
+    width: min(1010px, 95vw);
+  }
+  form[data-type="pos"] > .fields {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  form[data-type="pos"] > .fields > label {
+    align-content: end;
+  }
+}

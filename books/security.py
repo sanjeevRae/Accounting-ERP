@@ -95,8 +95,10 @@ def enrollment(request, data):
     return {}
 
 
-def authorized(request):
+def authorized(request, *, enrolling=False):
     if not request.user.is_authenticated:
         return False
     factor = AuthFactor.objects.filter(user=request.user).values_list("pk", flat=True).first()
-    return not factor or request.session.get("verified") == factor
+    if factor:
+        return request.session.get("verified") == factor
+    return enrolling or not settings.REQUIRE_MFA

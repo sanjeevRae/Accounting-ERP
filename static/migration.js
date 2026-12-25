@@ -315,3 +315,93 @@ async function migrationWizard() {
     }
   });
 }
+
+function historyImport() {
+  const columns =
+    "id day kind total vat party due cash warehouse pricing memo sku qty price discount account debit credit against amount lot manufactured expiry".split(
+      " ",
+    );
+  const template = columns.join(",") + "\n";
+  show(
+    "Import voucher history",
+    '<p>Use a chronological CSV after your opening balances. Match existing contact names, SKUs and ledger codes. Repeat the first eleven columns per voucher. Supply NPR totals including VAT and a VAT amount, even when zero.</p><p>Up to 100 vouchers and 500 lines. Supported kinds include sale, purchase, pos, receipt, payment and journal. Use the original invoice ID in against for settlements.</p><a download="history.csv" href="data:text/csv;charset=utf-8,' +
+      encodeURIComponent(template) +
+      '">Download template</a><p><input type="file" accept=".csv,.tsv" id="historyFile"></p><div id="historyReview"></div><div class="error" role="alert"></div>',
+    true,
+  );
+  const file = $("#historyFile"),
+    area = $("#historyReview"),
+    err = modal.querySelector(".error");
+  file.onchange = async () => {
+    const current = file.files[0];
+    area.replaceChildren();
+    err.textContent = "";
+    if (!current) return;
+    try {
+      if (current.size > 1500000) throw Error("Choose a file up to 1.5 MB.");
+      const text = await current.text();
+      const report = await api({ action: "history_preview", text });
+      if (!area.isConnected || file.files[0] !== current) return;
+      const owner = ownerOnly();
+      area.innerHTML =
+        table(
+          ["Original", "Khata", "Date", "Total", "VAT"],
+          report.vouchers.map(([ref, num, day, total, vat]) => [
+            "",
+            esc(ref),
+            num,
+            day,
+            money(total),
+            money(vat),
+          ]),
+        ) +
+        table(
+          ["Ledger code", "Net debit (credit negative)"],
+          report.movements.map((r) => ["", esc(r.account__code), money(r.net)]),
+        ) +
+        (owner && report.review
+          ? input("approval", "Accountant approval code")
+          : "") +
+        (owner || report.review
+          ? '<footer><button type="button" class="primary" id="historyApply">' +
+            (owner ? "Import reviewed vouchers" : "Generate approval code") +
+            "</button></footer>"
+          : "");
+      const apply = $("#historyApply"),
+        key = crypto.randomUUID();
+      if (!apply) return;
+      apply.onclick = async () => {
+        file.disabled = apply.disabled = true;
+        err.textContent = "";
+        try {
+          if (!owner) {
+            const approved = await api({
+              action: "history_approve",
+              text,
+              reviewed: report.digest,
+            });
+            area.innerHTML =
+              "<p>Share this approval code with the owner. It expires in 30 minutes.</p><textarea readonly></textarea>";
+            area.querySelector("textarea").value = approved.ticket;
+            return;
+          }
+          await api({
+            action: "history_commit",
+            key,
+            text,
+            ticket: report.ticket,
+            approval: area.querySelector("[name=approval]")?.value.trim() || "",
+          });
+          await refresh();
+          if (area.isConnected) modal.close();
+          toast("Imported " + report.vouchers.length + " vouchers");
+        } catch (e) {
+          err.textContent = e.message;
+          file.disabled = apply.disabled = false;
+        }
+      };
+    } catch (e) {
+      err.textContent = e.message;
+    }
+  };
+}

@@ -3,8 +3,19 @@
 from dataclasses import dataclass
 from dataclasses import field as default
 
-from .engine import amount, fetch, field, lines, read_day, remaining, require, rounded, stock
-from .models import Document, Party, Product
+from .engine import (
+    CONTROL,
+    amount,
+    fetch,
+    field,
+    lines,
+    read_day,
+    remaining,
+    require,
+    rounded,
+    stock,
+)
+from .models import Document, Party, Product, Recipe
 
 adjustments = {
     "credit",
@@ -152,16 +163,40 @@ def extra_voucher(c, kind, data, day, warehouse, cash):
         qty = amount(data.get("qty"), 1000)
         require(output.stock and qty, "Select a stocked output and quantity.")
         stock(output, day, warehouse)
+        recipe = None
+        if data.get("recipe") not in ("0", None, ""):
+            recipe = fetch(Recipe, c, data.get("recipe"))
+            require(
+                recipe.output_id == output.pk and len(recipe.materials) == len(lines(data)),
+                "Select the recipe output and materials.",
+            )
+            v.info.update(recipe=recipe.pk, version=recipe.version)
         seen = {output.id}
         for row in lines(data):
             q = amount(row.get("qty"), 1000)
             p, value = issue(c, row.get("product"), q, day, warehouse)
             require(p.pk not in seen, "Inputs must be distinct from each other and the output.")
+            if recipe:
+                require(
+                    q == rounded(recipe.materials.get(str(p.pk), 0) * qty, recipe.quantity),
+                    "Use the scaled bill of materials quantities.",
+                )
             seen.add(p.pk)
             v.total += value
             v.moves.append((p, -q, -value))
+        overhead = amount(data.get("overhead"))
+        inputs = v.total
+        v.total += overhead
         v.moves.append((output, qty, v.total))
-        v.entries = [("1200", v.total), ("1200", -v.total)]
+        v.entries = [("1200", v.total), ("1200", -inputs)]
+        if overhead:
+            code = field(data, "overhead_account", 12)
+            require(
+                code not in CONTROL and c.account_set.filter(kind="Expense", code=code).exists(),
+                "Choose a production expense.",
+            )
+            v.entries.append((code, -overhead))
+            v.info.update(overhead=overhead, overhead_account=code)
         v.memo = "Produced " + output.name
     return v
 

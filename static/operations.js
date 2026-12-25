@@ -22,6 +22,8 @@ Object.assign(glyphs, {
 });
 const extraTitles = {
   ...extraKinds,
+  recipe: "New bill of materials",
+  match_exact: "Review exact matches",
   opening: "Opening invoice or bill",
   warehouse: "Add warehouse",
   project: "New project",
@@ -38,6 +40,7 @@ const extraTitles = {
   open_shift: "Open register",
   close_shift: "Close register",
   evidence: "Attach document",
+  change_password: "Change password",
   begin_mfa: "Set up an authenticator",
   confirm_mfa: "Verify authenticator",
 };
@@ -184,7 +187,9 @@ function operationsView() {
     );
   } else if (tab === "Bank matches") {
     const vouchers = new Map(S.entries.map((e) => [e.id, e.doc]));
-    actions = create("statement", "Import statement");
+    actions =
+      actionBtn("Review exact matches", "match_exact") +
+      create("statement", "Import statement");
     info =
       S.statements.filter((l) => !l.entry_id && !l.match_group).length +
       " unmatched statement lines";
@@ -213,10 +218,14 @@ function operationsView() {
   } else if (tab === "Projects") {
     actions = ownerOnly() ? create("project", "Add project") : "";
     info = "Project and cost centre performance · All time";
+    const shares = new Map(S.projects.map((p) => [p.id, []]));
+    for (const e of S.entries)
+      for (const [id, value] of projectShares(e))
+        if (id) shares.get(id).push({ kind: e.kind, amount: value });
     body = table(
       ["Name", "Budget", "Income", "Expenses", "Budget left", "Profit"],
       S.projects.map((p) => {
-        const rows = S.entries.filter((e) => e.doc.data.project === p.id);
+        const rows = shares.get(p.id);
         const income = -sum(
             rows.filter((e) => e.kind === "Income"),
             (e) => e.amount,
@@ -338,6 +347,12 @@ function operationForm(kind, id) {
     wide = false,
     submit = "Save";
   switch (kind) {
+    case "change_password":
+      content =
+        input("password", "Current password", "", "password") +
+        input("new_password", "New password", "", "password") +
+        input("repeat_password", "Repeat new password", "", "password");
+      break;
     case "begin_mfa":
       content = input("password", "Confirm password", "", "password");
       submit = "Start enrollment";
@@ -388,14 +403,15 @@ function operationForm(kind, id) {
         ) +
         "<p>Winning creates a customer record. Won and lost stages are final.</p>";
       break;
+    case "recipe":
     case "order":
     case "produce":
       wide = true;
       content =
-        todayField() +
+        (kind === "recipe" ? "" : todayField()) +
         (kind === "order"
           ? partiesField() + pricingField() + memoField(true)
-          : warehouseField() +
+          : (kind === "recipe" ? "" : warehouseField() + recipeFields()) +
             itemField("output", "Finished item") +
             qtyField("outputQty", "Output quantity")) +
         '<div class="full"><h3>' +
@@ -403,7 +419,12 @@ function operationForm(kind, id) {
         '</h3><div id="lines"></div>' +
         button("Add item", "add", "plus", "link") +
         "</div>";
-      submit = kind === "order" ? "Send for approval" : "Record production";
+      submit =
+        kind === "recipe"
+          ? "Save new version"
+          : kind === "order"
+            ? "Send for approval"
+            : "Record production";
       break;
     case "review":
       content =
@@ -422,18 +443,24 @@ function operationForm(kind, id) {
         `<div class="full">${orderView(id)}</div>` +
         order.details.lines
           .filter((r) => orderLeft(id, r) > 0)
-          .map((r) =>
-            input(
-              "deliver_" + r.product,
-              esc(S.i[r.product].name) + " · quantity now",
-              orderLeft(id, r),
-              "number",
-              'data-delivery="' +
-                r.product +
-                '" max="' +
-                orderLeft(id, r) +
-                '"',
-            ),
+          .map(
+            (r) =>
+              input(
+                "deliver_" + r.product,
+                esc(S.i[r.product].name) + " · quantity now",
+                orderLeft(id, r),
+                "number",
+                'data-delivery="' +
+                  r.product +
+                  '" max="' +
+                  orderLeft(id, r) +
+                  '"',
+              ) +
+              lotFields(
+                S.i[r.product],
+                S.p[order.party_id].kind === "supplier",
+                "_" + r.product,
+              ),
           )
           .join("") +
         todayField() +
@@ -450,7 +477,7 @@ function operationForm(kind, id) {
       content = amountField("opening", "Opening cash");
       break;
     case "close_shift":
-      content = amountField("counted", "Counted cash");
+      content = amountField("counted", "Counted cash") + denominationFields();
       break;
     case "disposal":
       content =
@@ -465,6 +492,36 @@ function operationForm(kind, id) {
       content = cashField("bank", "Bank account", "bank") + content;
       submit = "Import";
       break;
+    case "match_exact": {
+      const matches = exactMatches();
+      if (!matches.length)
+        return show(
+          "Exact matches",
+          "<p>No unique same-day matches. Use the individual matching tools.</p>",
+        );
+      content =
+        '<div class="full"><p>Same bank, date, direction and amount, one eligible row on each side.</p>' +
+        table(
+          ["Reference", "Voucher", "Day", "Bank", "NPR"],
+          matches.map(([l, e]) => [
+            "",
+            '<input type="checkbox" data-match="' +
+              l.id +
+              '" data-entry="' +
+              e.id +
+              '"> ' +
+              esc(l.reference),
+            e.doc.number,
+            l.day,
+            esc(l.bank),
+            money(l.amount),
+          ]),
+        ) +
+        "</div>";
+      submit = "Match selected";
+      wide = true;
+      break;
+    }
     case "group_match": {
       const line = S.statements.find((l) => l.id == id);
       const same = (v) => Math.sign(v) === Math.sign(line.amount);
@@ -588,7 +645,15 @@ function operationForm(kind, id) {
           kind === "count" ? "Actual quantity" : "Transfer quantity",
         ) +
         (kind === "transfer"
-          ? warehouseField("target", "Destination")
+          ? warehouseField("target", "Destination") +
+            input(
+              "lot",
+              "Batch / serial if tracked",
+              "",
+              "text",
+              "maxlength=60",
+              true,
+            )
           : input("price", "Unit cost for increases", 0, "number") +
             select(
               "opening",
@@ -621,7 +686,12 @@ function operationForm(kind, id) {
     `<form data-type="${kind}"><div class="fields">${content}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
     wide,
   );
-  if (["order", "produce"].includes(kind)) addMaterial(kind);
+  if (["order", "produce", "recipe"].includes(kind)) addMaterial(kind);
+  if (kind === "produce") {
+    const f = modal.querySelector("form");
+    f.elements.recipe.onchange = () => loadRecipe(f, true);
+    f.elements.outputQty.onchange = () => loadRecipe(f, false);
+  }
   if (kind === "group_match") {
     const update = () => {
       const total = (side) =>
@@ -723,4 +793,85 @@ async function portfolioView() {
   } catch (e) {
     toast(e.message);
   }
+}
+
+function projectShares(e) {
+  const data = e.doc.data;
+  if (!data.second_project) return [[data.project || 0, e.amount]];
+  const basis = BigInt(Math.round(Number(data.second_percent) * 100));
+  const share =
+    Math.sign(e.amount) *
+    Number((BigInt(Math.abs(e.amount)) * basis + 5000n) / 10000n);
+  return [
+    [data.project, e.amount - share],
+    [data.second_project, share],
+  ];
+}
+
+function recipeFields() {
+  return (
+    select(
+      "recipe",
+      "Bill of materials",
+      [
+        ["0", "Manual"],
+        ...S.recipes.map((r) => [
+          r.id,
+          S.i[r.output_id].name + " · v" + r.version,
+        ]),
+      ],
+      "0",
+      "",
+    ) +
+    input("overhead", "Overhead to absorb (NPR)", 0, "number") +
+    select(
+      "overhead_account",
+      "Previously booked expense",
+      accounts("Expense"),
+      "5900",
+      "",
+    )
+  );
+}
+function loadRecipe(f, reset) {
+  const recipe = S.recipes.find((r) => r.id == f.elements.recipe.value);
+  if (!recipe) return;
+  f.elements.output.value = recipe.output_id;
+  if (reset) f.elements.outputQty.value = recipe.quantity / 1000;
+  const qty = Number(f.elements.outputQty.value) * 1000;
+  if (!Number.isSafeInteger(Math.round(qty)) || qty <= 0) return;
+  $("#lines").replaceChildren();
+  for (const [id, amount] of Object.entries(recipe.materials)) {
+    addMaterial("produce");
+    const line = $("#lines").lastElementChild;
+    line.querySelector("[name=product]").value = id;
+    line.querySelector("[name=qty]").value =
+      Number(
+        (BigInt(Math.round(qty)) * BigInt(amount) +
+          BigInt(Math.floor(recipe.quantity / 2))) /
+          BigInt(recipe.quantity),
+      ) / 1000;
+  }
+  checkpoints.capture();
+}
+function exactMatches() {
+  const map = new Map();
+  function add(key, side, row) {
+    if (!map.has(key)) map.set(key, [[], []]);
+    map.get(key)[side].push(row);
+  }
+  for (const l of S.statements)
+    if (
+      !l.entry_id &&
+      !l.match_group &&
+      (!S.company.lock || l.day > S.company.lock)
+    )
+      add([l.bank, l.day, l.amount].join("|"), 0, l);
+  for (const e of S.entries)
+    if (!e.cleared && S.a[e.account].book === "bank")
+      add([e.code, e.doc.day, e.amount].join("|"), 1, e);
+  return [...map.values()]
+    .filter(([a, b]) => a.length === 1 && b.length === 1)
+    .slice(0, 100)
+    .map(([a, b]) => [a[0], b[0]]);
 }

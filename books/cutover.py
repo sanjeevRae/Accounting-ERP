@@ -259,6 +259,10 @@ class Plan:
         qty = number(row, "qty", 1000)
         value = number(row, "value")
         require(qty > 0 and value > 0, "Enter a positive quantity and total carrying value.")
+        require(
+            item.tracking == "none",
+            "Tracked opening quantities need lot details. Use an untracked opening SKU.",
+        )
         move = Movement(warehouse=warehouse, product=item, quantity=qty, value=value)
         self.voucher(
             "count",

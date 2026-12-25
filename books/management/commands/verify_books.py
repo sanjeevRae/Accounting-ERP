@@ -66,6 +66,29 @@ def verify_tax(d, entries, at):
             sum(e.amount for e in entries if e.account.code == code) == sign * data.get("tds", 0),
             at,
         )
+    if d.kind == "payroll" and data.get("contributions"):
+        deductions = employer = 0
+        for fund, terms in data["contributions"].items():
+            for side in ("employee", "employer"):
+                check(
+                    terms[side]
+                    == round_ratio(data["contribution_base"] * terms[side + "_rate"], 10000),
+                    at,
+                )
+            deductions += terms["employee"]
+            employer += terms["employer"]
+            check(
+                sum(e.amount for e in entries if e.account.code == "PAY" + fund)
+                == -terms["employee"] - terms["employer"],
+                at,
+            )
+        check(
+            d.total - deductions - data["tds"]
+            == data["net_pay"]
+            == -sum(e.amount for e in entries if e.account.book),
+            at,
+        )
+        check(d.total + employer == sum(e.amount for e in entries if e.account.code == "5200"), at)
     if d.kind == "tax_payment" and data["purpose"] != "VAT":
         code, sign = ("1310", -1) if data["purpose"] == "TDS recovery" else ("2200", 1)
         check(sum(e.amount for e in entries if e.account.code == code) == sign * d.total, at)
@@ -110,7 +133,7 @@ class Command(BaseCommand):
         for c in Company.objects.select_for_update():
             docs = list(
                 c.document_set.prefetch_related(
-                    "entries__account", "moves__product", "allocations__invoice"
+                    "entries__account", "moves__product", "moves__lot", "allocations__invoice"
                 )
                 .select_related("party")
                 .order_by("day", "id")
@@ -125,6 +148,8 @@ class Command(BaseCommand):
             outstanding = Counter()
             quantities = Counter()
             values = Counter()
+            lots = Counter()
+            serials = Counter()
             for d in docs:
                 at = f"company {c.pk}, {d.number}"
                 check(not d.party_id or d.party.company_id == c.pk, at)
@@ -137,11 +162,32 @@ class Command(BaseCommand):
                     gl[e.account.code] += e.amount
                 for m in d.moves.all():
                     check(m.product.company_id == c.id, at)
+                    check(bool(m.lot_id) == (m.product.tracking != "none"), at)
+                    if m.lot_id:
+                        check(m.lot.company_id == c.pk and m.lot.product_id == m.product_id, at)
+                        lots[m.lot_id, m.warehouse] += m.quantity
+                        check(lots[m.lot_id, m.warehouse] >= 0, at)
+                        if m.product.tracking == "serial":
+                            serials[m.lot_id] += m.quantity
+                            check(abs(m.quantity) == 1000, at)
                     key = (m.warehouse, m.product_id)
                     quantities[key] += m.quantity
                     values[key] += m.value
                     check(quantities[key] >= 0 and values[key] >= 0, at)
                     check(quantities[key] or not values[key], at)
+                for m in d.moves.all():
+                    if m.product.tracking == "serial":
+                        check(serials[m.lot_id] in (0, 1000), at)
+                if d.data.get("tenders"):
+                    check(
+                        [
+                            (e.account.code, e.amount)
+                            for e in sorted(entries, key=lambda x: x.pk)
+                            if e.account.book
+                        ]
+                        == [(t["account"], t["amount"]) for t in d.data["tenders"]],
+                        at,
+                    )
                 if d.pk in reversed_ids:
                     continue
                 if d.kind == "loan":
@@ -163,7 +209,13 @@ class Command(BaseCommand):
                     expense = sum(e.amount for e in entries if e.account.kind == "Expense")
                     check(installments[code] == d.data["installment"] <= loan.data["months"], at)
                     due, payment = loan.data["dues"][installments[code] - 1]
-                    check(due == d.data["scheduled_due"] <= str(d.day) and d.total == payment, at)
+                    if d.data.get("payoff"):
+                        check(d.day >= loan.day and portion == principal[code], at)
+                        expected_interest = d.data["interest"]
+                    else:
+                        check(
+                            due == d.data["scheduled_due"] <= str(d.day) and d.total == payment, at
+                        )
                     check(0 < portion == d.data["principal"] <= principal[code], at)
                     check(
                         expense == expected_interest == d.data["interest"]
@@ -172,7 +224,13 @@ class Command(BaseCommand):
                     )
                     principal[code] -= portion
                     check(principal[code] == d.data["remaining"], at)
-                    check((principal[code] == 0) == (installments[code] == loan.data["months"]), at)
+                    check(
+                        (principal[code] == 0)
+                        == (
+                            bool(d.data.get("payoff")) or installments[code] == loan.data["months"]
+                        ),
+                        at,
+                    )
                 if d.kind == "journal" and d.data.get("migration"):
                     for code, value in d.data["opening_tax"].items():
                         check(sum(e.amount for e in entries if e.account.code == code) == value, at)

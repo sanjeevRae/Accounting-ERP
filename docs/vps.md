@@ -29,6 +29,8 @@ The configuration generator refuses to replace an existing .env file. Back it up
 
 The Compose deployment disables public signup. Run `docker compose run --rm --no-deps web python manage.py provision username` to create a staff login. Then use **Settings → Manage access** as the owner. Ask each user to enroll an authenticator under Settings. Store a protected recovery copy of the enrollment secret. The current version has no self-service MFA recovery.
 
+For mandatory enrollment set `KHATA_REQUIRE_MFA=1` in the server environment file and recreate the web container. Test login and enrollment on a private staging instance. Accounts without an authenticator must enroll before reading company data. Protect the enrollment secret in an approved recovery vault. **Settings → Change password & sign out other devices** keeps the active session and invalidates other sessions.
+
 ## HTTPS
 
 For a dedicated host, set KHATA_DOMAIN to the same DNS name in the Caddy systemd service environment, or replace the placeholder in a separate copy of deploy/Caddyfile with the literal name. Supply only the hostname to Caddy. Keep the application secrets private. Merge this site with existing Caddy configuration if other sites are present. Validate the site with `caddy validate --config /etc/caddy/Caddyfile` and reload the service. Caddy terminates TLS, strips untrusted forwarding information for this app and passes the actual peer IP. The example assumes no upstream CDN.

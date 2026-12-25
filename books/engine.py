@@ -22,7 +22,6 @@ from .models import (
     Entry,
     Event,
     Membership,
-    Movement,
     Party,
     Product,
     Project,
@@ -292,7 +291,23 @@ def journal_lines(c, data):
     return entries, total
 
 
+def project_share(c, data):
+    other = data.get("second_project")
+    share = amount(data.get("second_percent"))
+    if not share and other in ("0", None, ""):
+        return {}
+    project = fetch(Project, c, data.get("project"))
+    second = fetch(Project, c, other)
+    require(
+        project.pk != second.pk and 0 < share < 10000,
+        "Choose two distinct projects and a second share between 0 and 100%.",
+    )
+    return {"second_project": second.pk, "second_percent": str(Decimal(share) / 100)}
+
+
 def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approved=False):
+    from .trading import discounted_rows, tender, tracked_movements
+
     require(kind in PREFIX, "Unknown voucher.")
     day = read_day(data.get("day"))
     require(day <= localdate(), "Posting date cannot be in the future.")
@@ -310,12 +325,20 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
     require(c.warehouse_set.filter(name=warehouse).exists(), "Unknown warehouse.")
     if data.get("project"):
         info["project"] = fetch(Project, c, data["project"]).pk
+    if kind in ("expense", "journal"):
+        info.update(project_share(c, data))
     if order:
         info["order"] = order.pk
     if kind == "purchase":
         require(order or not c.require_po, "An approved purchase order is required.")
     if kind == "pos":
         shift = Shift.objects.filter(company=c, cashier=user, ended=None).first()
+        if "queued_shift" in data:
+            require(
+                (shift.pk if shift else 0) == data["queued_shift"],
+                "Register changed. Review this offline bill.",
+            )
+            require(day == localdate(), "Review yesterday’s offline bill before posting.")
         if shift:
             require(day == localdate(), "Register sales must use today’s date.")
             info["shift"] = shift.pk
@@ -387,6 +410,11 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         )
         info.update(extra.info)
         memo = extra.memo or memo
+        if kind == "credit" and info.get("refund") and accounts[cash].book == "cash":
+            register = c.shift_set.filter(cashier=user, ended=None).first()
+            if register:
+                require(day == localdate(), "Register refunds must use today's date.")
+                info["shift"] = register.pk
     elif kind in ("sale", "purchase", "quote", "pos"):
         percentage = vat_rate(c, day, data)
         pricing = data.get("pricing", "exclusive")
@@ -424,7 +452,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         info.update(lines=[], vat=percentage, pricing=pricing)
         total = 0
         seen = set()
-        for row in lines(data):
+        for row in discounted_rows(data, info):
             p = fetch(Product, c, row.get("product"))
             require(p.pk not in seen, "Combine repeated products into one line.")
             seen.add(p.pk)
@@ -494,7 +522,10 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         if purchase:
             entries.extend([("1300", tax), ("2000", -total)])
         elif kind != "quote":
-            entries.extend([("2100", -tax), (cash if kind == "pos" else "1100", total)])
+            entries.append(("2100", -tax))
+            entries.extend(
+                tender(c, data, info, accounts, cash, total) if kind == "pos" else [("1100", total)]
+            )
             if kind == "sale" and party.credit_limit is not None:
                 outstanding = (
                     Entry.objects.filter(document__party=party, account__code="1100").aggregate(
@@ -588,7 +619,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         if kind == "payroll" and data.get("employee"):
             employee = fetch(Employee, c, data["employee"])
             period = field(data, "period", 7)
-            read_day(period + "-01")
+            require(read_day(period + "-01") <= day, "Salary month starts after the posting date.")
             require(
                 not c.document_set.filter(
                     kind=kind,
@@ -598,6 +629,10 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                 ).exists(),
                 "Salary already paid for this month.",
             )
+            if data.get("use_attendance") == "yes":
+                from .payroll import earnings
+
+                total = earnings(c, employee, period, data, info)
             info.update(employee=employee.pk, period=period)
             memo = f"{employee.name} · {period} {memo}"[:350]
         code = {"asset": "1500", "payroll": "5200"}.get(kind, data.get("account"))
@@ -630,6 +665,10 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         require(tds < total, "Withholding must be less than the amount.")
         info["tds"] = tds
         entries = [(code, base), ("1300", tax), (cash, tds - total), ("2200", -tds)]
+        if kind == "payroll":
+            from .payroll import payroll_entries
+
+            entries = payroll_entries(c, accounts, data, info, cash, total, tds)
     elif kind == "journal":
         require(not c.review_journals or approved or schedule, "Submit this journal for review.")
         require(memo, "Enter a journal description.")
@@ -638,6 +677,11 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             info.update(schedule=schedule.pk, installment=schedule.posted + 1)
     else:
         original = fetch(Document, c, data.get("original"))
+        require(
+            not c.cheque_set.filter(bill=original, status="Pending").exists(),
+            "Resolve pending cheques first.",
+        )
+        c.cheque_set.filter(settlement=original).update(status="Reversed")
         require(original.kind != "year_end", "A fiscal closing cannot be reversed.")
         if original.kind in ("loan", "loan_payment"):
             from .loans import check_reversal
@@ -705,6 +749,8 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             )
         if original.data.get("project"):
             info["project"] = original.data["project"]
+            if original.data.get("second_project"):
+                info.update(project_share(c, original.data))
         require(
             memo
             and original.kind not in ("reversal", "quote")
@@ -764,6 +810,15 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         kind = "sale" if party.kind == "customer" else "purchase"
         prefix = PREFIX[kind]
     number = f"{prefix}-{c.document_set.filter(kind=kind).count() + 1:05d}"
+    if kind in ("sale", "pos", "quote", "credit"):
+        layout = c.billlayout_set.last()
+        if layout:
+            info["layout"] = dict(
+                heading=layout.heading,
+                footer=layout.footer,
+                paper=layout.paper,
+                logo=layout.pk if layout.logo else None,
+            )
     info["issuer"] = [c.name, c.pan, c.address]
     if party:
         info["party"] = [party.name, party.pan, party.address]
@@ -785,14 +840,8 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
     Entry.objects.bulk_create(
         [Entry(document=doc, account=accounts[k], amount=v) for k, v in entries if v]
     )
-    Movement.objects.bulk_create(
-        [
-            Movement(
-                document=doc, product=p, quantity=q, value=v, warehouse=loc[0] if loc else warehouse
-            )
-            for p, q, v, *loc in moves
-        ]
-    )
+    if moves:
+        tracked_movements(c, doc, moves, data, original)
     Allocation.objects.bulk_create(
         [Allocation(payment=doc, invoice=bill, amount=v) for bill, v in allocations]
     )
@@ -802,7 +851,12 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
 @transaction.atomic
 def execute(user, cid, data):
     c = Company.objects.select_for_update().get(pk=cid)
-    role = Membership.objects.get(company=c, user=user).role
+    member = Membership.objects.get(company=c, user=user)
+    role = member.role
+    if "queued_shift" in data:
+        from .checkpoint import scope
+
+        require(data.get("queued_scope") == scope(member), "Sign in with the original account.")
     action = field(data, "action", 24)
     require(role in ("Owner", "Accountant"), "Read-only account.")
     key = UUID(field(data, "key", 36))
@@ -831,7 +885,31 @@ def execute(user, cid, data):
         "count",
     ):
         require(role == "Owner", "Only the owner can change these settings.")
-    if action == "import_commit":
+    if action == "bill_layout":
+        from .trading import save_layout
+
+        require(role == "Owner", "Only owners change bill layout.")
+        message = save_layout(c, data)
+    elif action == "attendance":
+        from .payroll import attendance
+
+        require(role == "Owner", "Only owners manage attendance.")
+        message = attendance(c, data)
+    elif action == "history_commit":
+        from .history import commit
+
+        require(role == "Owner", "Only owners import vouchers.")
+        message, result = commit(c, user, data)
+    elif action in ("cheque", "cheque_action"):
+        from .trading import cheque
+
+        message, result = cheque(c, user, data)
+    elif action == "price_rule":
+        from .trading import price_rule
+
+        require(role == "Owner", "Only owners manage prices.")
+        message = price_rule(c, data)
+    elif action == "import_commit":
         from .cutover import commit
 
         message, result = commit(c, user, data)
@@ -917,7 +995,13 @@ def execute(user, cid, data):
         message = "Added " + kind + " " + p.name
         result["id"] = p.id
     elif action == "product":
+        tracking = data.get("tracking", "none")
+        require(
+            tracking == "none" or (tracking in ("batch", "serial") and data.get("stock") == "yes"),
+            "Tracking requires a stock item.",
+        )
         p = Product.objects.create(
+            tracking=tracking,
             company=c,
             name=field(data, "name", 120),
             sku=field(data, "sku", 40).upper(),
@@ -930,6 +1014,15 @@ def execute(user, cid, data):
         )
         message = "Added item " + p.sku
         result["id"] = p.id
+    elif action == "ledger_group":
+        require(role == "Owner", "Only owners can regroup accounts.")
+        ledger = c.account_set.get(code=field(data, "account", 12))
+        group = field(data, "group", 70, False)
+        parts = [p.strip() for p in group.split("/")]
+        require(not group or all(parts), "Enter a group name at every level.")
+        ledger.group = "/".join(parts)
+        ledger.save(update_fields=["group"])
+        message = f"Reporting group for {ledger.code} · {ledger.group or 'General'}"
     elif action == "account":
         code = field(data, "code", 12)
         require(
@@ -972,7 +1065,8 @@ def execute(user, cid, data):
             require(
                 role == "Owner"
                 or not (
-                    doc.reversal_of.data.get("migration")
+                    doc.reversal_of.data.get("source_id")
+                    or doc.reversal_of.data.get("migration")
                     or doc.reversal_of.data.get("schedule")
                     or doc.reversal_of.kind == "journal"
                     and c.review_journals

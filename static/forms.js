@@ -7,7 +7,7 @@ function input(
   extra = "",
   optional = false,
 ) {
-  return `<label>${label}<input type="${type}" name="${name}" value="${esc(value)}" ${type === "number" ? 'min="0" step="0.01" inputmode="decimal"' : ""} ${extra} ${optional ? "" : "required"}></label>`;
+  return `<label>${label}${type === "date" ? button("Enter BS", "bsDate", "", "link bsButton") : ""}<input type="${type}" name="${name}" value="${esc(value)}" ${type === "number" ? 'min="0" step="0.01" inputmode="decimal"' : ""} ${extra} ${optional ? "" : "required"}></label>`;
 }
 function select(name, label, opts, v = "", placeholder = "Select…") {
   return `<label>${label}<select name="${name}" required>${placeholder ? `<option value="">${placeholder}</option>` : ""}${opts.map(([k, l]) => `<option value="${esc(k)}" ${v == k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
@@ -108,6 +108,28 @@ function auth(mode = "login") {
  </form>${company ? button("Sign out", "logout", "", "link") : S.registration === false ? "" : button(register ? "Already registered? Sign in" : "Create an account", "auth:" + (register ? "login" : "register"), "", "link")}</article></div>`;
 }
 function form(kind, id) {
+  if (kind === "bill_layout") return layoutForm();
+  if (["price_rule", "cheque", "cheque_action"].includes(kind))
+    return tradeForm(kind, id);
+  if (kind === "ledger_group")
+    return financeDialog(
+      kind,
+      select(
+        "account",
+        "Ledger",
+        S.accounts.map((a) => [a.code, a.code + " · " + a.name]),
+      ) +
+        input(
+          "group",
+          "Group path (use / between levels)",
+          "",
+          "text",
+          "maxlength=70",
+          true,
+        ) +
+        "<p>Leave blank to clear. Changes affect reports for all periods.</p>",
+      "Update group",
+    );
   if (Object.hasOwn(financeTitles, kind)) return financeForm(kind, id);
   if (Object.hasOwn(extraTitles, kind)) return operationForm(kind, id);
   const original = S.d[id];
@@ -170,7 +192,14 @@ function form(kind, id) {
     }
     body +=
       kind === "pos"
-        ? cashField()
+        ? cashField() +
+          select(
+            "party",
+            "Customer",
+            [["", "Walk-in"], ...parties.map((p) => [p.id, p.name])],
+            "",
+            "",
+          ).replace(" required", "")
         : select(
             "party",
             supplier ? "Supplier" : "Customer",
@@ -202,6 +231,20 @@ function form(kind, id) {
         "text",
         'inputmode="decimal"',
       );
+      if (!supplier) body += pricingTier();
+      if (kind === "pos")
+        body +=
+          cashField("split_account", "Second account (optional)") +
+          input("split_amount", "Second payment (NPR)", 0, "number", "", true) +
+          input(
+            "payment_ref",
+            "Bank / wallet reference",
+            "",
+            "text",
+            "maxlength=80",
+            true,
+          );
+      body += input("bill_discount", "Invoice discount", 0, "number", "", true);
       if (supplier) body += input("reference", "Supplier bill no.");
       body +=
         '<label class="full">Scan or enter SKU and press Enter<input id="scanSku" maxlength="40" autocomplete="off" placeholder="Item SKU"></label>';
@@ -210,6 +253,9 @@ function form(kind, id) {
         '<div class="full"><div id="lines"></div>' +
         button("Add line", "add", "plus", "link") +
         '</div><div class="full summary"></div>';
+      if (page === "billing")
+        body +=
+          '<small class="full">F8 holds this bill in Drafts. Enter a SKU to add items.</small>';
       if (kind === "quote") submit = "Save quotation";
       body += memoField(true);
     } else
@@ -280,10 +326,12 @@ function form(kind, id) {
           true,
         );
     body += '<div class="full summary"></div>';
+    if (kind === "payroll") body += contributionFields(false);
     if (kind === "payroll" && id) {
       const employee = S.staff.find((e) => e.id == id);
       body =
         hidden("employee", id) +
+        attendanceFields() +
         input("period", "Salary month (AD)", S.today.slice(0, 7), "month") +
         body
           .replace(
@@ -379,6 +427,17 @@ function form(kind, id) {
         "yes",
         "",
       ) +
+      select(
+        "tracking",
+        "Stock tracking",
+        [
+          ["none", "Standard"],
+          ["batch", "Batch"],
+          ["serial", "Serial / IMEI"],
+        ],
+        "none",
+        "",
+      ) +
       input("reorder", "Low stock threshold", 0, "number");
   } else if (kind === "clear") {
     const e = S.entries.find((e) => e.id == id);
@@ -423,9 +482,26 @@ function form(kind, id) {
     ].includes(kind)
   )
     body += projectField();
+  if (S.projects.length > 1 && ["expense", "journal"].includes(kind))
+    body +=
+      select(
+        "second_project",
+        "Second cost centre",
+        [["0", "No split"], ...S.projects.map((p) => [p.id, p.name])],
+        "0",
+        "",
+      ) +
+      input(
+        "second_percent",
+        "Second share (%)",
+        "",
+        "number",
+        "max=99.99",
+        true,
+      );
   show(
     titles[kind] || kinds[kind],
-    `<form data-type="${kind}"><div class="fields">${body}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
+    `<form data-type="${kind}"><div class="fields">${body}</div><div class="error" role="alert"></div><footer>${invoice ? button("Hold", "hold") : ""}${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
     invoice || settle || kind === "journal",
   );
   if (invoice) {
@@ -452,7 +528,7 @@ function allocations(id) {
   calculate();
 }
 function addLine(r) {
-  if (["produce", "order"].includes($("form").dataset.type))
+  if (["recipe", "produce", "order"].includes($("form").dataset.type))
     return addMaterial($("form").dataset.type);
   const journal = $("form").dataset.type === "journal";
   const fields = journal
@@ -478,6 +554,7 @@ function addLine(r) {
     "beforeend",
     `<div class="line ${journal ? "journal" : ""}">${fields}${button("", "remove", "trash-2", "bare")}</div>`,
   );
+  trackingInputs($("#lines").lastElementChild);
   $$("[data-qty]").forEach((t) => (t.step = "0.001"));
   calculate();
   icons();
@@ -566,9 +643,22 @@ function calculate() {
         const tds = value("tds_rate")
           ? round(base * scaled(value("tds_rate")), 10000n)
           : scaled(value("tds"));
+        const deductions =
+          type === "payroll"
+            ? ["SSF", "PF", "CIT"].reduce(
+                (s, k) =>
+                  s +
+                  round(
+                    (scaled(value("contribution_base")) || net) *
+                      scaled(value(k + "_employee")),
+                    10000n,
+                  ),
+                0n,
+              )
+            : 0n;
         const actual = value("actual")
           ? scaled(value("actual"))
-          : net + vat - tds;
+          : net + vat - tds - deductions;
         if (value("tds_rate") && scaled(value("tds")))
           throw Error("Use either manual TDS or a percentage.");
         box.textContent = `${vat ? "VAT " + showAmount(vat) + " · " : ""}TDS ${showAmount(tds)} · Net transfer NPR ${showAmount(actual)}`;
@@ -578,11 +668,26 @@ function calculate() {
         value("currency") === "NPR" ? 1000000n : scaled(value("rate"), 6);
       let net = 0n,
         vat = 0n;
-      for (const line of lines) {
+      const bases = lines.map(
+        (line) =>
+          round(scaled(line.qty, 3) * scaled(line.price), 1000n) -
+          scaled(line.discount),
+      );
+      const bill = scaled(value("bill_discount")),
+        total = bases.reduce((a, b) => a + b, 0n);
+      let before = 0n,
+        allocated = 0n;
+      if (bill && bill >= total) throw Error("Check invoice discount.");
+      for (const [index, line] of lines.entries()) {
+        before += bases[index];
+        const target = bill ? round(before * bill, total) : 0n;
         const discounted =
           round(scaled(line.qty, 3) * scaled(line.price), 1000n) -
-          scaled(line.discount);
-        if (discounted < 0n) throw Error("Discount exceeds line value.");
+          scaled(line.discount) -
+          (target - allocated);
+        allocated = target;
+        if (discounted < 0n || (bill && !discounted))
+          throw Error("Discount exceeds line value.");
         const [base, tax] = split(
           round(discounted * rate, 1000000n),
           S.i[line.product]?.taxable,
@@ -590,7 +695,7 @@ function calculate() {
         net += base;
         vat += tax;
       }
-      box.textContent = `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(net + vat)}`;
+      box.textContent = `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(net + vat)}${value("split_amount") > 0 ? " · First payment NPR " + showAmount(net + vat - scaled(value("split_amount"))) : ""}`;
     } catch (e) {
       box.textContent = e.message;
     }
@@ -602,13 +707,31 @@ document.addEventListener("input", (e) => {
     t.value &&
     t.closest(".line")?.querySelector("[name=price]")
   )
-    t.closest(".line").querySelector("[name=price]").value =
-      S.i[t.value].price / 100;
+    t.closest(".line").querySelector("[name=price]").value = suggestedRate(
+      t.form,
+      S.i[t.value],
+    );
+  if (t.name === "product" && t.closest("#lines"))
+    trackingInputs(t.closest(".line"));
+  if (
+    ["tier", "party"].includes(t.name) &&
+    t.form?.elements.namedItem("tier") &&
+    $("#lines")
+  ) {
+    for (const el of $$("#lines [name=product]"))
+      if (el.value)
+        el.closest(".line").querySelector("[name=price]").value = suggestedRate(
+          t.form,
+          S.i[el.value],
+        );
+  }
   if (
     t.name === "party" &&
     ["payment", "receipt"].includes(t.form.dataset.type)
   )
     allocations();
+  if (t.form?.dataset.type === "payroll" && t.form.elements.use_attendance)
+    attendanceTotal(t.form);
   if (t.form) calculate();
 });
 document.addEventListener("submit", async (e) => {
@@ -621,6 +744,11 @@ document.addEventListener("submit", async (e) => {
   checkpoints.capture();
   const data = Object.fromEntries(new FormData(form));
   if (action === "pay_run") data.employees = payRows();
+  if (action === "match_exact")
+    data.lines = $$("[data-match]:checked").map((t) => ({
+      id: Number(t.dataset.match),
+      entry: Number(t.dataset.entry),
+    }));
   if (action === "group_match") {
     for (const side of ["entries", "statements"])
       data[side] = $$(`[data-side="${side}"]:checked`).map((el) =>
@@ -649,6 +777,19 @@ document.addEventListener("submit", async (e) => {
     if (data.project === "0") delete data.project;
     if (action === "produce") data.qty = data.outputQty;
     if (action === "evidence") await encodeEvidence(data);
+    if (action === "bill_layout") await encodeLogo(data);
+    if (action === "pos" && !navigator.onLine) {
+      if (
+        !confirm(
+          "Queue this sale for automatic posting when this tab reconnects? Stock and VAT will be rechecked. Wait for a voucher number before issuing a receipt.",
+        )
+      ) {
+        submit.disabled = false;
+        return;
+      }
+      await checkpoints.queueSale(form, data);
+      return;
+    }
     checkpoints.sending(form.dataset.key);
     const result = await api({ ...data, action, key: form.dataset.key });
     checkpoints.sending(form.dataset.key, true);
@@ -657,7 +798,11 @@ document.addEventListener("submit", async (e) => {
       operationForm("confirm_mfa", result.secret);
       return;
     }
-    if (action === "login" || action === "register") {
+    if (
+      action === "login" ||
+      action === "register" ||
+      (action === "confirm_mfa" && S.enroll)
+    ) {
       location.reload();
       return;
     }

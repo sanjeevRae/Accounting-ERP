@@ -55,6 +55,7 @@ class Party(Owned):
 
 
 class Product(Owned):
+    tracking = models.CharField(max_length=8, default="none")
     zero_rated = models.BooleanField(default=False)
     sku = models.CharField(max_length=40)
     name = models.CharField(max_length=120)
@@ -99,11 +100,24 @@ class Entry(models.Model):
     cleared = models.DateField(null=True)
 
     class Meta:
-        indexes = [models.Index(fields=["account","document","id"],name="ledger_account_document")]
+        indexes = [
+            models.Index(fields=["account", "document", "id"], name="ledger_account_document")
+        ]
         constraints = [models.CheckConstraint(condition=~Q(amount=0), name="nonzero_entry")]
 
 
+class Lot(Owned):
+    product = models.ForeignKey(Product, on_delete=models.PROTECT)
+    code = models.CharField(max_length=60)
+    manufactured = models.DateField(null=True)
+    expiry = models.DateField(null=True)
+
+    class Meta:
+        unique_together = ("product", "code")
+
+
 class Movement(models.Model):
+    lot = models.ForeignKey(Lot, on_delete=models.PROTECT, null=True)
     warehouse = models.CharField(max_length=60, default="Main")
     document = models.ForeignKey(Document, related_name="moves", on_delete=models.PROTECT)
     product = models.ForeignKey(Product, on_delete=models.PROTECT)
@@ -242,6 +256,7 @@ class Statement(Owned):
 
 
 class Shift(Owned):
+    denominations = models.JSONField(default=dict)
     cashier = models.ForeignKey(User, on_delete=models.PROTECT)
     started = models.DateTimeField(auto_now_add=True)
     ended = models.DateTimeField(null=True)
@@ -270,3 +285,74 @@ class Draft(models.Model):
 
     class Meta:
         unique_together = ("membership", "key")
+
+
+class PriceRule(Owned):
+    product = models.ForeignKey(Product, on_delete=models.PROTECT)
+    tier = models.CharField(max_length=16)
+    customer = models.ForeignKey(Party, null=True, on_delete=models.PROTECT)
+    price = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product", "tier"],
+                condition=Q(customer__isnull=True),
+                name="price_per_tier",
+            ),
+            models.UniqueConstraint(
+                fields=["product", "customer"],
+                condition=Q(customer__isnull=False),
+                name="price_per_customer",
+            ),
+        ]
+
+
+class Cheque(Owned):
+    bill = models.ForeignKey(Document, on_delete=models.PROTECT)
+    bank = models.ForeignKey(Account, on_delete=models.PROTECT)
+    number = models.CharField(max_length=50)
+    due = models.DateField()
+    amount = models.PositiveBigIntegerField()
+    status = models.CharField(max_length=16, default="Pending")
+    settlement = models.OneToOneField(
+        Document, on_delete=models.PROTECT, null=True, related_name="cheque_payment"
+    )
+
+    class Meta:
+        unique_together = ("company", "bank", "number")
+
+
+class SourceVoucher(Owned):
+    reference = models.CharField(max_length=100)
+    document = models.OneToOneField(Document, on_delete=models.PROTECT)
+
+    class Meta:
+        unique_together = ("company", "reference")
+
+
+class Recipe(Owned):
+    output = models.ForeignKey(Product, on_delete=models.PROTECT)
+    version = models.PositiveIntegerField()
+    quantity = models.PositiveBigIntegerField()
+    materials = models.JSONField()
+
+    class Meta:
+        unique_together = ("output", "version")
+
+
+class Attendance(Owned):
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT)
+    day = models.DateField()
+    status = models.CharField(max_length=15)
+    overtime = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = ("employee", "day")
+
+
+class BillLayout(Owned):
+    heading = models.CharField(max_length=100, blank=True)
+    footer = models.CharField(max_length=350, blank=True)
+    paper = models.CharField(max_length=12)
+    logo = models.BinaryField(blank=True)

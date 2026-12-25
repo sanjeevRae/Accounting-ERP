@@ -129,9 +129,26 @@ def exercise():
             return None
 
     assert race(repay_once).count(None) == 3
+
+    def pay_once(_):
+        try:
+            return dispatch(
+                action="pos",
+                cash="1010",
+                split_account="1000",
+                split_amount="20",
+                payment_ref="race-payment",
+                lines=[dict(product=product, qty=1, price=100)],
+            )["doc"]
+        except ValueError as exc:
+            if "Payment reference already posted" not in str(exc):
+                raise
+            return None
+
+    assert race(pay_once).count(None) == 3
     call_command("verify_books")
     print(
-        "Concurrent numbering, settlement, retries, credit limits, schedules and loan payments passed."
+        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments and POS payment references passed."
     )
 
 

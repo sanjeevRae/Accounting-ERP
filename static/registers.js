@@ -527,15 +527,18 @@ function performanceReport(entries, during) {
   if (tab === "Group balances") {
     const groups = new Map();
     for (const e of entries) {
-      const a = S.a[e.account],
-        name = a.kind + " · " + (a.group || a.book || "General");
-      const values = groups.get(name) || [0, 0, 0];
-      values[e.doc.day < rangeFrom ? 0 : e.amount > 0 ? 1 : 2] += e.amount;
-      groups.set(name, values);
+      const a = S.a[e.account];
+      let name = a.kind;
+      for (const part of (a.group || a.book || "General").split("/")) {
+        name += " · " + part.trim();
+        const values = groups.get(name) || [0, 0, 0];
+        values[e.doc.day < rangeFrom ? 0 : e.amount > 0 ? 1 : 2] += e.amount;
+        groups.set(name, values);
+      }
     }
     return table(
       [
-        "Class and group",
+        "Group (includes subgroups)",
         "Opening (Dr +)",
         "Debit",
         "Credit",
@@ -560,9 +563,11 @@ function performanceReport(entries, during) {
       ...S.projects.map((p) => [p.id, [p.name, 0, 0]]),
     ]);
     for (const e of activity) {
-      const g = groups.get(e.doc.data.project || 0);
-      if (e.kind === "Income") g[1] -= e.amount;
-      if (e.kind === "Expense") g[2] += e.amount;
+      for (const [id, value] of projectShares(e)) {
+        const g = groups.get(id);
+        if (e.kind === "Income") g[1] -= value;
+        if (e.kind === "Expense") g[2] += value;
+      }
     }
     return table(
       ["Project", "Income", "Expenses", "Result"],

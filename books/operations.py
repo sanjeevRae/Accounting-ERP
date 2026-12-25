@@ -19,12 +19,15 @@ from .models import (
     Party,
     Product,
     Project,
+    Recipe,
     Shift,
     Statement,
     Warehouse,
 )
 
 operations = {
+    "recipe",
+    "match_exact",
     "warehouse",
     "project",
     "lead",
@@ -70,7 +73,14 @@ def fulfill_order(c, user, o, data):
         require(q <= remaining, "Delivery exceeds the remaining order quantity.")
         complete &= q == remaining
         if q:
-            selected.append({**line, "qty": str(Decimal(q) / 1000), "prior_qty": done})
+            selected.append(
+                {
+                    **line,
+                    **{k: data.get(f"{k}_{pid}", "") for k in ("lot", "manufactured", "expiry")},
+                    "qty": str(Decimal(q) / 1000),
+                    "prior_qty": done,
+                }
+            )
     require(selected, "Enter a delivery quantity.")
     kind = "purchase" if o.party.kind == "supplier" else "sale"
     payload = {k: data.get(k, "") for k in ("day", "due", "reference", "warehouse", "project")}
@@ -137,7 +147,59 @@ def group_match(c, data):
 
 def operate(c, user, role, action, data):
     result = {}
-    if action == "warehouse":
+    if action == "match_exact":
+        matches = lines(data)
+        for pair in matches:
+            line = fetch(Statement, c, pair.get("id"))
+            candidates = Entry.objects.filter(
+                document__company=c,
+                account__code=line.bank,
+                account__book="bank",
+                document__day=line.day,
+                amount=line.amount,
+                cleared=None,
+            )
+            unique = c.statement_set.filter(
+                bank=line.bank, day=line.day, amount=line.amount, entry=None, match_group=None
+            )
+            require(
+                unique.count() == 1
+                and candidates.count() == 1
+                and candidates.get().pk == pair.get("entry"),
+                "Bank matches changed. Review again.",
+            )
+            operate(c, user, role, "match", pair)
+        msg = (
+            f"Matched {len(matches)} bank lines · " + ", ".join(str(p["id"]) for p in matches)[:420]
+        )
+    elif action == "recipe":
+        require(role == "Owner", "Only owners manage bills of materials.")
+        output = fetch(Product, c, data.get("output"))
+        qty = amount(data.get("outputQty"), 1000)
+        require(
+            output.stock and output.tracking == "none" and qty,
+            "Choose an untracked finished stock item and quantity.",
+        )
+        materials = {}
+        for r in lines(data):
+            p = fetch(Product, c, r.get("product"))
+            units = amount(r.get("qty"), 1000)
+            require(
+                p.stock
+                and p.tracking == "none"
+                and p != output
+                and str(p.pk) not in materials
+                and units,
+                "Choose distinct untracked materials and nonzero quantities.",
+            )
+            materials[str(p.pk)] = units
+        version = output.recipe_set.count() + 1
+        recipe = Recipe.objects.create(
+            company=c, output=output, version=version, quantity=qty, materials=materials
+        )
+        msg = f"Bill of materials · {output.sku} · version {version}"
+        result["id"] = recipe.pk
+    elif action == "warehouse":
         name = field(data, "name", 60)
         require(not c.warehouse_set.filter(name__iexact=name).exists(), "Duplicate warehouse.")
         Warehouse.objects.create(company=c, name=name)
@@ -310,6 +372,15 @@ def operate(c, user, role, action, data):
     elif action == "close_shift":
         shift = c.shift_set.get(cashier=user, ended=None)
         shift.counted = amount(field(data, "counted", 30))
+        counts = {
+            str(n): amount(data.get(f"note_{n}"), 1) for n in (1000, 500, 100, 50, 20, 10, 5, 2, 1)
+        }
+        if any(counts.values()):
+            require(
+                sum(int(n) * v * 100 for n, v in counts.items()) == shift.counted,
+                "Denominations differ from the counted amount.",
+            )
+            shift.denominations = counts
         shift.expected = shift.opening + sum(
             Entry.objects.filter(
                 document__company=c,

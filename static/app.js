@@ -39,6 +39,7 @@ const brand = `<div class="brand"><svg width="32" height="32" viewBox="0 0 36 36
 const pages = {
   operations: ["Operations", "layers"],
   dashboard: ["Dashboard", "layout-dashboard"],
+  billing: ["Billing", "receipt-text"],
   sales: ["Sales", "file-text"],
   purchases: ["Purchases", "shopping-cart"],
   expenses: ["Expenses", "wallet"],
@@ -212,6 +213,16 @@ function nav(key) {
   return button(label, key, i, page === key ? "active" : "");
 }
 function render() {
+  if (S.enroll) {
+    $("#app").innerHTML =
+      '<div class="auth"><article>' +
+      brand +
+      "<h1>Protect your account</h1><p>An authenticator is required to access your books.</p>" +
+      button("Set up authenticator", "new:begin_mfa", "shield", "primary") +
+      button("Sign out", "logout") +
+      "</article></div>";
+    return;
+  }
   if (S.guest || !S.company) {
     auth();
     return;
@@ -219,7 +230,7 @@ function render() {
   const name = S.demo ? "Demo Admin" : S.username;
   $("#app").innerHTML = `<aside>${brand}
  ${button(`<span class="companyLogo">${icon("building-2")}</span><span>${esc(S.company.name)}</span>${icon("chevrons-up-down")}`, "companies", "", "company")}
- <nav><small>Workspace</small>${["dashboard", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
+ <nav><small>Workspace</small>${["dashboard", "billing", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
  <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", "operations", "resources", "reports"].map(nav).join("")}</nav>
  <div class="bottom">${nav("audit")}${nav("settings")}</div>
  </aside><div class="veil" data-go="menu"></div>
@@ -645,6 +656,7 @@ function report() {
   }
 }
 function workspace() {
+  if (page === "billing") return billingView();
   if (page === "registers") return registerView();
   if (page === "finance") return financeView();
   if (page === "operations") return operationsView();
@@ -684,7 +696,8 @@ function workspace() {
     actions =
       page === "accounting"
         ? S.write
-          ? button("Add account", "new:account")
+          ? (ownerOnly() ? button("Ledger groups", "new:ledger_group") : "") +
+            button("Add account", "new:account")
           : ""
         : S.write
           ? button(kinds[type[1]], "new:" + type[1])
@@ -725,7 +738,7 @@ function workspace() {
         ]),
     );
   } else if (page === "inventory") {
-    init(["Items", "Stock movements", "Low stock"]);
+    init(["Items", "Stock movements", "Low stock", "Production"]);
     actions = create("product", "Add item");
     subtitle =
       "Inventory value &nbsp; <b>NPR " +
@@ -736,41 +749,80 @@ function workspace() {
         ),
       ) +
       "</b>";
-    body =
-      tab === "Stock movements"
-        ? table(
-            ["Item", "Date", "Voucher", "Quantity", "Cost change"],
-            S.docs.flatMap((d) =>
-              d.moves.map((m) => [
-                "doc:" + d.id,
-                esc(S.i[m.product].name),
-                d.day,
-                d.number,
-                m.qty / 1000,
-                money(m.value),
-              ]),
-            ),
-          )
-        : table(
-            ["SKU", "Item", "Tax", "Selling price", "On hand", "Stock value"],
-            S.items
-              .filter(
-                (p) => tab === "Items" || (p.stock && quantity(p) <= p.reorder),
-              )
-              .map((p) => [
-                "product:" + p.id,
-                esc(p.sku),
-                esc(p.name),
-                p.taxable ? "VAT" : p.zero_rated ? "Zero-rated" : "Exempt",
-                money(p.price),
-                p.stock ? quantity(p) + " " + esc(p.unit) : "Service",
-                money(sum(itemStock(p), (m) => m.value)),
-              ]),
-          );
+    if (tab === "Production") {
+      actions =
+        (ownerOnly() ? create("recipe", "New bill of materials") : "") +
+        create("produce", "Production run");
+      body =
+        table(
+          ["Finished item", "Version", "Quantity", "Materials"],
+          S.recipes.map((r) => [
+            "",
+            esc(S.i[r.output_id].name),
+            r.version,
+            r.quantity / 1000,
+            Object.entries(r.materials)
+              .map(([p, q]) => esc(S.i[p].name) + " × " + q / 1000)
+              .join("<br>"),
+          ]),
+        ) + documents(S.docs.filter((d) => d.kind === "produce"));
+    } else
+      body =
+        tab === "Stock movements"
+          ? table(
+              ["Item", "Date", "Voucher", "Quantity", "Cost change"],
+              S.docs.flatMap((d) =>
+                d.moves.map((m) => [
+                  "doc:" + d.id,
+                  esc(S.i[m.product].name),
+                  d.day,
+                  d.number,
+                  m.qty / 1000,
+                  money(m.value),
+                ]),
+              ),
+            )
+          : table(
+              ["SKU", "Item", "Tax", "Selling price", "On hand", "Stock value"],
+              S.items
+                .filter(
+                  (p) =>
+                    tab === "Items" || (p.stock && quantity(p) <= p.reorder),
+                )
+                .map((p) => [
+                  "product:" + p.id,
+                  esc(p.sku),
+                  esc(p.name),
+                  p.taxable ? "VAT" : p.zero_rated ? "Zero-rated" : "Exempt",
+                  money(p.price),
+                  p.stock ? quantity(p) + " " + esc(p.unit) : "Service",
+                  money(sum(itemStock(p), (m) => m.value)),
+                ]),
+            );
   } else if (page === "resources") {
-    init(["Employees", "Salary payments", "Assets", "Depreciation", "Budgets"]);
+    init([
+      "Employees",
+      "Salary payments",
+      "Assets",
+      "Depreciation",
+      "Budgets",
+      ...(ownerOnly() ? ["Attendance"] : []),
+    ]);
     const owner = S.role === "Owner";
-    if (tab === "Employees" || tab === "Salary payments") {
+    if (tab === "Attendance" && owner) {
+      actions = create("attendance", "Record attendance");
+      const staff = byId(S.staff);
+      body = table(
+        ["Day", "Employee", "Status", "Overtime (minutes)"],
+        S.attendance.map((a) => [
+          "new:attendance:" + a.id,
+          a.day,
+          esc(staff[a.employee_id].name),
+          esc(a.status),
+          a.overtime,
+        ]),
+      );
+    } else if (tab === "Employees" || tab === "Salary payments") {
       actions =
         (owner ? button("Add employee", "new:employee") : "") +
         (owner && S.staff.length
@@ -986,7 +1038,9 @@ function settingsPage() {
         : ""
     }
  ${owner && !S.demo ? "<hr><h2>Move to Khata</h2><p>Bring in contacts, items and reconciled opening balances from a spreadsheet export.</p>" + button("Import data", "migrate", "file-input") : ""}
+ ${S.write && !S.demo ? button("Import voucher history", "historyImport", "history") : ""}
  <hr><h2>Sign-in security</h2><p>${S.mfa ? "Authenticator enabled" : S.demo ? "Authenticator setup is disabled for shared demo accounts." : "Add a second step to password sign-in."}</p>${!S.demo && !S.mfa ? button("Set up authenticator", "new:begin_mfa", "shield") : ""}
+ ${!S.demo ? button("Change password & sign out other devices", "new:change_password") : ""}
  <hr><h2>Accounting period</h2><p>FY ${S.fyLabel} · ${S.fy} – ${S.end} · ${S.company.lock ? "Locked through " + S.company.lock : "Open"}</p>${owner ? button("Lock period", "new:lock", "lock") : ""}<hr>
  ${
    owner
@@ -1010,14 +1064,17 @@ function detail(id) {
     kinds[d.kind] + " · " + d.number,
     `<div class="spread">${entity(d.data.issuer)}${status(d)}</div>
  <p>${pretty(d.day)} · ${d.bs} BS ${d.due ? " &nbsp; / &nbsp; Due " + pretty(d.due) : ""}</p>
- ${d.data.party ? entity(d.data.party) : ""}<p>${esc(d.memo)} ${esc(d.data.reference)} ${esc(d.data.original)}</p>
+ ${d.data.party ? entity(d.data.party) : ""}<p>${esc(d.memo)} ${esc(d.data.source_id)} ${esc(d.data.reference)} ${esc(d.data.original)}</p>
  ${
    rows
      ? table(
          ["Description", "Qty", "Rate", "Discount", "Treatment", "VAT", "Net"],
          rows.map((r) => [
            "",
-           esc(r.name),
+           esc(r.name) +
+             (r.lot
+               ? "<small>" + esc(r.lot) + " " + esc(r.expiry) + "</small>"
+               : ""),
            r.qty / 1000 + " " + esc(r.unit),
            money(r.price),
            money(r.discount),
@@ -1034,7 +1091,7 @@ function detail(id) {
  ${d.allocations.map((a) => `<p>Applied to ${S.d[a.invoice].number} &nbsp; ${fmt(a.amount)}</p>`).join("")}
  ${d.kind === "expense" && d.data.pricing ? `<p>Net expense ${fmt(d.data.net)} · Input VAT (${d.data.vat / 100}%) ${fmt(d.tax)}</p>` : ""}
  ${d.data.tds_rate ? `<p>TDS ${d.data.tds_rate / 100}% on NPR ${fmt(d.data.tds_base)}</p>` : ""}
- ${d.data.tds ? `<p>Withheld ${fmt(d.data.tds)} · Net paid ${fmt(d.data.actual ?? d.total - d.data.tds)}</p>` : ""}
+ ${d.data.tds ? `<p>Withheld ${fmt(d.data.tds)} · Net paid ${fmt(d.data.net_pay ?? d.data.actual ?? d.total - d.data.tds)}</p>` : ""}
  ${d.kind === "tax_payment" ? `<p>${esc(d.data.purpose)} · ${d.data.purpose === "VAT" ? "Input VAT applied NPR " + fmt(d.data.offset) + " · " : ""}${d.data.purpose === "TDS recovery" ? "Received" : "Paid"} NPR ${fmt(d.data.paid)}</p>` : ""}
  ${d.kind === "funds" ? `<p>${esc(d.data.purpose)}${d.data.principal ? " · Principal " + fmt(d.data.principal) + " · Interest " + fmt(d.data.interest) : ""}</p>` : ""}
  ${d.kind === "loan" ? `<p>${esc(d.data.lender)} · ${d.data.months} months · ${d.data.annual_rate / 100}% per year</p>${!d.reversed ? button("View schedule", "loanPlan:" + d.id) : ""}` : ""}
@@ -1064,8 +1121,13 @@ function detail(id) {
      : ""
  }
  <p>Created by ${esc(d.author)} ${d.reversed ? " · Reversed by " + S.d[d.reversed].number : ""}</p></div>
+ ${d.kind === "payroll" && ownerOnly() && d.data.employee ? paySlip(d) : ""}
+ ${d.data.second_project ? '<p class="internal">Cost centres · ' + esc(S.projects.find((p) => p.id === d.data.project)?.name) + " / " + esc(S.projects.find((p) => p.id === d.data.second_project)?.name) + " (" + esc(d.data.second_percent) + "%)</p>" : ""}
+ ${d.data.recipe ? "<p>Bill of materials · version " + d.data.version + "</p>" : ""}
+ ${d.data.overhead ? "<p>Overhead absorbed · NPR " + fmt(d.data.overhead) + "</p>" : ""}
+ ${billingDetail(d)}
  ${extras(d)}
- <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.migration && !["payroll", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["payroll", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,
@@ -1126,11 +1188,48 @@ function go(dest, el) {
     return;
   }
   switch (key) {
+    case "bsDate":
+      calendarEntry(el.parentElement.querySelector("input"));
+      break;
+    case "trace": {
+      const lot = S.lots.find((l) => l.id == arg);
+      show(
+        "Stock history · " + esc(lot.code),
+        table(
+          ["Document", "Date", "Location", "Units"],
+          S.docs.flatMap((d) =>
+            d.moves
+              .filter((m) => m.lot == arg)
+              .map((m) => [
+                "doc:" + d.id,
+                d.number,
+                d.day,
+                esc(m.warehouse),
+                m.qty / 1000,
+              ]),
+          ),
+        ),
+        true,
+      );
+      break;
+    }
+    case "labels":
+      barcodeLabel(arg);
+      break;
+    case "billPrint":
+      printBill(arg).catch((e) => toast(e.message));
+      break;
+    case "hold":
+      checkpoints.hold();
+      break;
     case "loanPlan":
       showLoan(arg).catch((e) => toast(e.message));
       break;
     case "loanCSV":
       download($("#loanRows"));
+      break;
+    case "historyImport":
+      historyImport();
       break;
     case "migrate":
       migrationWizard().catch((e) => toast(e.message));
@@ -1231,7 +1330,11 @@ function go(dest, el) {
     case "project":
       show(
         "Project transactions",
-        documents(S.docs.filter((d) => d.data.project == arg)),
+        documents(
+          S.docs.filter(
+            (d) => d.data.project == arg || d.data.second_project == arg,
+          ),
+        ),
         true,
       );
       break;
@@ -1264,9 +1367,10 @@ function go(dest, el) {
     case "product":
       show(
         esc(S.i[arg].name),
-        documents(
-          S.docs.filter((d) => d.data.lines?.some((r) => r.product == arg)),
-        ),
+        button("Barcode label", "labels:" + arg, "printer") +
+          documents(
+            S.docs.filter((d) => d.data.lines?.some((r) => r.product == arg)),
+          ),
         true,
       );
       break;

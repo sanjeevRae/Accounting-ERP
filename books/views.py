@@ -22,6 +22,18 @@ from .security import authorized, enrollment, sign_in
 
 
 @never_cache
+def logo(request, pk):
+    from .models import BillLayout
+
+    if not authorized(request):
+        raise Http404
+    layout = BillLayout.objects.filter(pk=pk, company__membership__user=request.user).first()
+    if not layout or not layout.logo:
+        raise Http404
+    return FileResponse(BytesIO(layout.logo), content_type="image/png")
+
+
+@never_cache
 def evidence(request, pk):
     if not authorized(request):
         raise Http404
@@ -75,6 +87,8 @@ def dates():
 
 def state(request, data):
     if not authorized(request):
+        if settings.REQUIRE_MFA and authorized(request, enrolling=True):
+            return {"enroll": True}
         return {"guest": True, "registration": not settings.PRODUCTION}
     user = request.user
     memberships = list(user.membership_set.select_related("company").order_by("id"))
@@ -102,6 +116,10 @@ def state(request, data):
     result.update(finance_state(c, m.role))
     result["vatRates"] = list(c.vatrate_set.order_by("-effective").values("effective", "rate"))
     result.update(
+        recipes=list(c.recipe_set.order_by("-id").values()),
+        prices=list(c.pricerule_set.values()),
+        cheques=list(c.cheque_set.order_by("due", "id").values()),
+        lots=list(c.lot_set.values()),
         warehouses=list(c.warehouse_set.order_by("id").values_list("name", flat=True)),
         projects=list(c.project_set.values()),
         leads=list(c.lead_set.order_by("follow_up").values()),
@@ -125,7 +143,14 @@ def state(request, data):
         ),
         shifts=list(
             c.shift_set.order_by("-id").values(
-                "id", "cashier__username", "opening", "expected", "counted", "ended", "started"
+                "id",
+                "cashier__username",
+                "opening",
+                "expected",
+                "counted",
+                "denominations",
+                "ended",
+                "started",
             )
         ),
         files=list(
@@ -140,6 +165,8 @@ def state(request, data):
         role=m.role,
     )
     if m.role == "Owner":
+        result["layout"] = c.billlayout_set.values("id", "heading", "footer", "paper").last()
+        result["attendance"] = list(c.attendance_set.order_by("-day", "employee_id").values())
         result["members"] = list(c.membership_set.values("user__username", "role"))
         result["imports"] = list(
             c.event_set.filter(result__has_key="migration")
@@ -186,7 +213,9 @@ def audit_page(m, before=None):
                 user=e["user__username"],
                 message=e["message"]
                 if m.role == "Owner"
-                or not e["message"].startswith(("Added employee", "Posted SAL-"))
+                or not e["message"].startswith(
+                    ("Added employee", "Posted SAL-", "Recorded attendance")
+                )
                 else "Payroll activity",
             )
             for e in items[:100]
@@ -246,10 +275,12 @@ def document_page(m, after):
         .values_list("id", "document_id", "account_id", "amount", "cleared")
     ):
         index[doc]["entries"].append(dict(id=pk, account=account, amount=value, cleared=clear))
-    for doc, p, q, v, w in Movement.objects.filter(document_id__in=index).values_list(
-        "document_id", "product_id", "quantity", "value", "warehouse"
+    for doc, p, q, v, w, lot in Movement.objects.filter(document_id__in=index).values_list(
+        "document_id", "product_id", "quantity", "value", "warehouse", "lot_id"
     ):
-        index[doc]["moves"].append(dict(product=p, qty=q, value=v, warehouse=w))
+        index[doc]["moves"].append(
+            dict(product=p, qty=q, value=v, warehouse=w, **({"lot": lot} if lot else {}))
+        )
     for doc, bill, value in Allocation.objects.filter(payment_id__in=index).values_list(
         "payment_id", "invoice_id", "amount"
     ):
@@ -295,7 +326,54 @@ def api(request):
             request.session["verified"] = verified
 
         else:
-            require(authorized(request), "Session expired. Reload to sign in.")
+            require(
+                authorized(request, enrolling=action in ("begin_mfa", "confirm_mfa")),
+                "Session expired. Reload to sign in.",
+            )
+            if action in ("history_preview", "history_approve"):
+                from .history import preview
+
+                return JsonResponse(preview(request.user, data))
+            if action == "calendar":
+                try:
+                    if data.get("bs"):
+                        y, m, d = map(int, field(data, "bs", 10).split("-"))
+                        when = bs.date(y, m, d).to_datetime_date()
+                    else:
+                        from .engine import read_day
+
+                        when = read_day(data.get("ad"))
+                    return JsonResponse(
+                        {"ad": str(when), "bs": str(bs.date.from_datetime_date(when))}
+                    )
+                except (ValueError, OverflowError, IndexError, AssertionError):
+                    raise ValueError("Check the calendar date.")
+            if action == "change_password":
+                from django.contrib.auth import update_session_auth_hash
+
+                from .models import AccessAttempt
+                from .security import check_limit
+
+                require(not settings.DEMO, "Use a private account.")
+                ip = check_limit(request, request.user.username)
+                if not request.user.check_password(data.get("password", "")):
+                    AccessAttempt.objects.create(
+                        ip=ip, username=request.user.username, success=False
+                    )
+                    raise ValueError("Invalid current password.")
+                new = data.get("new_password")
+                require(
+                    isinstance(new, str)
+                    and 0 < len(new) <= 256
+                    and new == data.get("repeat_password")
+                    and new != data.get("password"),
+                    "Enter and repeat a different password.",
+                )
+                validate_password(new, request.user)
+                request.user.set_password(new)
+                request.user.save(update_fields=["password"])
+                update_session_auth_hash(request, request.user)
+                return JsonResponse({})
             if action == "loan_schedule":
                 from .loans import schedule
 

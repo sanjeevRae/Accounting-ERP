@@ -2,6 +2,17 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Trading and operations update
+
+See the [operator guide](trading.md) for usage and limits.
+
+- [x] Dedicated billing workspace, invoice and line discounts, two payment accounts, price suggestions, print layouts, barcode labels and hold/resume.
+- [x] Automatic POS retry when the open browser reconnects, including changed-register checks.
+- [x] Batch and serial movements, expiry checks, supplier comparisons, reorder suggestions and versioned recipes with overhead.
+- [x] Cheque register, exact bank matches, full loan payoff, nested reporting groups and two-project splits on expenses and journals.
+- [x] Daily attendance, leave status, overtime, allowances, contributions at supplied rates and payslips.
+- [x] Reviewed CSV history replay for six voucher kinds, enforceable authenticator policy and password rotation.
+
 ## Accounting work plan
 
 See the [comparison, formula examples and verification notes](accounting-review.md).
@@ -23,7 +34,7 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [x] Map Excel and delimited exports, convert a subset of Tally contact XML, verify supporting balances, apply reviewer policy and post an atomic opening with receipt.
 - [x] Match multiple same-day bank statement lines and ledger entries, classify cash movements and show a 13-week due-date forecast.
 - [x] Track fixed-rate loans individually, preview EMI and equal-principal schedules, split payments into interest and principal and forecast upcoming installments.
-- [ ] Support variable-rate loans, prepayment, partial settlement, interest accruals and refinancing.
+- [ ] Support variable-rate loans, partial prepayment, partial settlement, interest accruals and refinancing.
 
 ## Implemented in the pilot
 
@@ -48,15 +59,15 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [ ] Nepal statutory invoice templates, jurisdiction-specific tax category rules, payroll deductions and reporting. Verify permitted billing methods before issuing official invoices.
 - [ ] Rehearse migration of existing customers, outstanding invoices, assets and stock with real references and an approved opening journal. Resolve migration conflicts in reserved account codes.
 - [ ] Verify annual closing, retained earnings, VAT filings, TDS categories, return numbering, tax on asset disposals, stock write-downs and backdated adjustments against accountant-approved cases.
-- [ ] Complete privacy design for payroll totals and staff duties. Add enforceable MFA policy, secure administrative recovery, tamper-resistant audit retention, attachment scanning, data retention controls and independent testing.
+- [ ] Complete privacy design for payroll totals and staff duties. Add secure administrative recovery, tamper-resistant audit retention, attachment scanning, data retention controls and independent testing.
 - [ ] Profile large books with the intended number of active users. Move remaining client-side rollups, exports and searches to server-side pagination. Test high availability, transaction recovery, failover and key rotation.
 
 ### Extended workflows
 
-- [ ] Separate delivery notes and receipt documents, credit overrides, serial/batch/expiry control, landed costs, stock reservations, barcode labels and three-way purchase matching.
+- [ ] Separate delivery notes and receipt documents, credit overrides, multiple lots per SKU line, tracked stock counts and manufacturing, landed costs, stock reservations, GS1 labels and three-way purchase matching.
 - [ ] Branch accounting and eliminations, separate foreign currency ledgers, period-end FX revaluation, bank feeds and cross-date or mixed-direction settlement batches.
 - [ ] Unattended recurring posting, leave and statutory payroll, fixed-asset tax books, approval thresholds and configurable approval chains.
-- [ ] Versioned bills of materials, production planning, labor and overhead allocation, work in progress, returns against closed POS shifts, offline POS and receipt printers.
+- [ ] Production planning, automatic labor absorption, work in progress, offline cold start, and physical printer and scanner validation.
 - [ ] Advanced CRM activities, documents and OCR, project budgets and time tracking, integrations, optional forecasting and reviewed AI assistance.
 
 ### Commercial launch
@@ -69,3 +80,18 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [ ] Confirm the legal entity, product name, approved roles, tax registration, actual tax treatments and invoice series. Have a Nepal CA validate statutory output.
 - [ ] Select a VPS, domain, DNS and protected backup destination. Agree on recovery point, recovery time, availability and retention objectives.
 - [ ] Complete security, third-party license, privacy, distribution and support review. Conduct a supervised parallel accounting period before switching over.
+
+## Remaining requests from the expanded scope
+
+The pilot delivers selected workflows across the requested modules. These acceptance targets remain open beyond the launch tasks above.
+
+| Area | What still needs to be delivered or verified |
+| --- | --- |
+| Billing | QR collection and provider confirmation, share-by-link or email, flexible page designer, promotions, more than two tender accounts, and independent offline startup with device conflict resolution |
+| Ledger and reporting | Custom voucher types, configurable interest on outstanding accounts, multi-period comparisons, general accrual automation, allowance for doubtful accounts, split allocations beyond expenses and journals, branch consolidation |
+| Nepal and HR | Reviewed payroll tax slabs, withholding classes, SSF/PF/CIT eligibility and limits, automatic remittances, asset tax schedules, return forms, bilingual statutory layouts, BS payroll months and report filters, leave accrual/approvals, staff advances, attendance devices and employee access |
+| Stock and production | FIFO, units and pack conversions, MRP controls, variants, tracked opening balances and production, multi-lot lines, damaged stock classification, automated reservations, landed cost and work in progress |
+| Banking and finance | Cheque printing and post-deposit bounce workflow, feeds, wallet APIs, partial prepayment, refinancing, floating rates, formal interest accruals, automated reminders and credit scoring |
+| History and procurement | Rehearsals against real Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, native formats, reversals, FX, evidence, multi-tender settlements, original audit history, purchase requisitions, receipt and dispatch documents, three-way matching |
+| Business analysis | Break-even and cash runway with approved cost classification, growth comparisons and consolidated owner metrics |
+| Security and deployment | Department-level permissions, individual device inventory and revocation, anomaly alerts, monitored off-site backups and point-in-time recovery on the actual VPS, failover exercises, capacity and security reviews |

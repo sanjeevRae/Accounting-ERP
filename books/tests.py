@@ -12,6 +12,299 @@ from .models import Document, Entry, Event, Membership, Movement
 
 
 class PostingTests(TestCase):
+    def test_history_replay_controls(self):
+        from .history import HEADERS, preview
+
+        def row(**kw):
+            return ",".join(str(kw.get(k, "")) for k in HEADERS)
+
+        text = "\n".join(
+            [
+                ",".join(HEADERS),
+                row(
+                    id="PUR-1",
+                    day=self.day,
+                    kind="purchase",
+                    total="113",
+                    vat="13",
+                    party="Supplier",
+                    sku="N1",
+                    qty=2,
+                    price=50,
+                ),
+                row(
+                    id="INV-4",
+                    day=self.day,
+                    kind="sale",
+                    total="113",
+                    vat="13",
+                    party="Customer",
+                    sku="N1",
+                    qty=1,
+                    price=100,
+                ),
+                row(
+                    id="REC-5",
+                    day=self.day,
+                    kind="receipt",
+                    total="99",
+                    vat="0",
+                    party="Customer",
+                    cash="1010",
+                    against="INV-4",
+                    amount=99,
+                ),
+            ]
+        )
+        reviewer = User.objects.create_user("review-history")
+        self.do("member", username=reviewer.username, role="Accountant")
+        self.c.review_journals = True
+        self.c.save()
+        data = dict(action="history_preview", cid=self.c.pk, text=text)
+        with self.assertRaisesRegex(ValueError, "Source total"):
+            preview(self.user, {**data, "text": text.replace("113", "114")})
+        plan = preview(self.user, data)
+        self.assertFalse(self.c.document_set.exists())
+        self.assertEqual(len(plan["vouchers"]), 3)
+        with self.assertRaises(ValueError):
+            self.do("history_commit", ticket=plan["ticket"], text=text)
+        self.assertFalse(self.c.sourcevoucher_set.exists())
+        review = preview(
+            reviewer, {**data, "action": "history_approve", "reviewed": plan["digest"]}
+        )
+        payload = dict(
+            ticket=plan["ticket"], approval=review["ticket"], text=text, key=str(uuid4())
+        )
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.do("history_commit", **{**payload, "text": text.replace("REC-5", "REC-6")})
+        self.assertFalse(self.c.document_set.exists())
+        result = self.do("history_commit", **payload)
+        self.assertEqual(self.do("history_commit", **payload), result)
+        self.assertEqual(self.balance("1100"), 1400)
+        self.assertEqual(self.balance("1200"), 5000)
+        self.assertEqual(self.c.sourcevoucher_set.count(), 3)
+        with self.assertRaisesRegex(ValueError, "already imported"):
+            preview(self.user, data)
+        self.reconcile()
+
+    def test_layout_ownership_and_snapshot(self):
+        import base64
+
+        self.do(
+            "bill_layout",
+            heading="Original",
+            paper="A5",
+            pixels=base64.b64encode(bytes(160 * 64 * 4)).decode(),
+        )
+        d = self.do("pos", lines=[dict(product=self.service, price=30, qty=1)])
+        self.do("bill_layout", heading="Changed", paper="thermal80", remove_logo="yes")
+        d.refresh_from_db()
+        self.assertEqual(d.data["layout"]["heading"], "Original")
+        url = f"/logo/{d.data['layout']['logo']}/"
+        other = User.objects.create_user("outsider")
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.force_login(self.user)
+        self.assertTrue(
+            b"".join(self.client.get(url).streaming_content).startswith(b"\x89PNG\r\n\x1a\n")
+        )
+
+    def test_queued_bill_requires_unchanged_scope_and_register(self):
+        from .checkpoint import scope
+
+        request = dict(
+            queued_shift=0,
+            queued_scope=scope(self.c.membership_set.get()),
+            lines=[dict(product=self.service, price=10, qty=1)],
+        )
+        with self.assertRaisesRegex(ValueError, "original account"):
+            self.do("pos", **{**request, "queued_scope": "wrong"})
+        self.do("open_shift", opening=50)
+        with self.assertRaisesRegex(ValueError, "Register changed"):
+            self.do("pos", **request)
+        self.assertEqual(self.c.document_set.count(), 0)
+
+    def test_attendance_pay(self):
+        self.do("employee", code="A", department="Sales", name="Team", salary=10000)
+        employee = self.c.employee_set.get().pk
+        self.do("attendance", day="2024-02-01", employee=employee, status="Present", overtime=90)
+        self.do("attendance", day="2024-02-02", employee=employee, status="Unpaid leave")
+        values = dict(
+            employee=employee,
+            period="2024-02",
+            use_attendance="yes",
+            hour_rate=200,
+            day_rate=500,
+            bonus=150,
+            allowances=100,
+        )
+        with self.assertRaisesRegex(ValueError, "attendance changed"):
+            self.do("payroll", amount=10000, **values)
+        d = self.do("payroll", amount=10050, **values)
+        self.assertEqual(d.data["earnings"]["overtime"], 30000)
+        with self.assertRaisesRegex(ValueError, "already posted"):
+            self.do("attendance", day="2024-02-02", employee=employee, status="Present")
+        self.reconcile()
+
+    def test_contributions_and_payslip(self):
+        self.do("employee", code="ONE", department="Sales", name="Employee", salary=15000)
+        data = dict(
+            employee=self.c.employee_set.get().id,
+            amount="15000",
+            period=self.day[:7],
+            tds="100",
+            contribution_base="10000",
+            SSF_employee="11",
+            SSF_employer="20",
+            CIT_employee="1",
+        )
+        pay = self.do("payroll", **data)
+        self.assertEqual(pay.data["net_pay"], 1370000)
+        self.assertEqual(self.balance("5200"), 1700000)
+        self.assertEqual(self.balance("PAYSSF"), -310000)
+        self.assertEqual(self.balance("PAYCIT"), -10000)
+        self.assertEqual(self.balance("1010"), -1370000)
+        self.reconcile()
+        self.reverse(pay)
+        self.assertEqual(self.balance("PAYSSF"), 0)
+        with self.assertRaisesRegex(ValueError, "take-home"):
+            self.do("payroll", **{**data, "PF_employee": "100", "contribution_base": "15000"})
+        self.reconcile()
+
+    def test_security_policy_and_password_rotation(self):
+        self.user.set_password("current-Password-7823")
+        self.user.save()
+        self.client.force_login(self.user)
+        other = Client()
+        other.force_login(self.user)
+
+        def api(action, **data):
+            return self.client.post(
+                "/api/", dict(action=action, cid=self.c.pk, **data), content_type="application/json"
+            )
+
+        with self.settings(REQUIRE_MFA=True):
+            self.assertEqual(api("state").json(), {"enroll": True})
+            self.assertEqual(api("portfolio").status_code, 400)
+            self.assertEqual(api("begin_mfa", password="current-Password-7823").status_code, 200)
+        new = uuid4().hex
+        self.assertEqual(
+            api(
+                "change_password",
+                password="current-Password-7823",
+                new_password=new,
+                repeat_password=new,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(api("state").json()["company"]["id"], self.c.pk)
+        self.assertTrue(
+            other.post("/api/", {"action": "state"}, content_type="application/json").json()[
+                "guest"
+            ]
+        )
+
+    def test_split_discount_returns_and_drawer(self):
+        self.buy()
+        self.do("open_shift", opening=20)
+        data = dict(
+            cash="1000",
+            split_account="1010",
+            split_amount="46.70",
+            payment_ref="pay-12",
+            bill_discount=10,
+            lines=[
+                dict(product=self.item, price=105, qty=1, discount=5),
+                dict(product=self.service, price=50, qty=1),
+            ],
+        )
+        d = self.do("pos", **data)
+        self.assertEqual((d.total, d.tax), (15213, 1213))
+        self.assertEqual([line["discount"] for line in d.data["lines"]], [1167, 333])
+        self.assertEqual(self.balance("1000"), 10543)
+        self.assertEqual(self.balance("1010"), 4670)
+        with self.assertRaisesRegex(ValueError, "already posted"):
+            self.do("pos", **data)
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            self.do("pos", **{**data, "split_account": "1000"})
+        self.do("credit", against=d.id, product=self.service, qty=1, cash="1000", memo="Return")
+        with self.assertRaisesRegex(ValueError, "Denominations"):
+            self.do("close_shift", counted="79", note_50=1)
+        self.do("close_shift", counted="79", note_50=1, note_20=1, note_5=1, note_2=2)
+        self.assertEqual(self.c.shift_set.get().expected, 7876)
+        self.reconcile()
+
+    def test_batch_transfer_and_return(self):
+        item = self.do(
+            "product", sku="B", name="Tracked", stock="yes", unit="pc", tracking="batch"
+        )["id"]
+
+        def row(code, qty=1, **kw):
+            return [dict(product=item, price=10, qty=qty, lot=code, **kw)]
+
+        self.do(
+            "purchase",
+            party=self.supplier,
+            reference="old",
+            day="2023-03-01",
+            lines=row("old", expiry="2023-03-02"),
+        )
+        self.do("purchase", party=self.supplier, reference="fresh", lines=row("new", 3))
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.do("pos", lines=row("old"))
+        with self.assertRaisesRegex(ValueError, "Insufficient"):
+            self.do("pos", lines=row("new", 4))
+        self.do("warehouse", name="Shop")
+        self.do("transfer", product=item, qty=2, lot="new", target="Shop")
+        inv = self.do("pos", warehouse="Shop", lines=row("new"))
+        note = self.do("credit", against=inv.pk, product=item, qty=1, memo="Refund")
+        self.assertEqual(inv.moves.get().lot, note.moves.get().lot)
+        self.reverse(note)
+        self.reverse(inv)
+        self.reconcile()
+
+    def test_serial_unique_and_prices(self):
+        item = self.do(
+            "product", sku="IMEI", name="Phone", stock="yes", unit="pc", tracking="serial"
+        )["id"]
+        self.do("price_rule", product=item, tier="Customer", customer=self.customer, price="150")
+        self.assertEqual(self.c.pricerule_set.get().price, 15000)
+        line = [dict(product=item, price=100, qty=1, lot="A1")]
+        self.do("purchase", party=self.supplier, reference="in", lines=line)
+        with self.assertRaisesRegex(ValueError, "already purchased"):
+            self.do("purchase", party=self.supplier, reference="again", lines=line)
+        self.do("pos", lines=line)
+        self.reconcile()
+
+    def test_postdated_cheques(self):
+        self.buy()
+        inv = self.sale()
+        data = dict(
+            bill=inv.pk,
+            amount=90,
+            bank="1010",
+            number="Ch1",
+            due=str(localdate() + timedelta(days=1)),
+        )
+        self.do("cheque", **data)
+        cheque = self.c.cheque_set.get()
+        with self.assertRaisesRegex(ValueError, "unreserved"):
+            self.do("cheque", **{**data, "number": "Ch2"})
+        with self.assertRaisesRegex(ValueError, "not due"):
+            self.do("cheque_action", id=cheque.id, status="Deposited")
+        self.assertEqual(remaining(inv), 11300)
+        self.do("cheque_action", id=cheque.id, status="Cancelled")
+        self.do("cheque", **{**data, "number": "Ch2", "due": self.day})
+        pk = self.c.cheque_set.get(status="Pending").pk
+        payment = self.do("cheque_action", id=pk, status="Deposited")
+        self.assertEqual(remaining(inv), 2300)
+        with self.assertRaisesRegex(ValueError, "processed"):
+            self.do("cheque_action", id=pk, status="Deposited")
+        self.reverse(payment)
+        self.assertEqual(remaining(inv), 11300)
+        self.assertEqual(self.c.cheque_set.get(pk=pk).status, "Reversed")
+        self.reconcile()
+
     def loan_terms(self, **changes):
         return {
             "lender": "Nepal Test Bank",
@@ -25,6 +318,73 @@ class PostingTests(TestCase):
             "months": "3",
             **changes,
         }
+
+    def test_recipe_overhead_and_project_split(self):
+        self.buy()
+        output = self.do("product", name="Pack", sku="P", stock="yes", unit="box")["id"]
+        recipe = self.do(
+            "recipe", output=output, outputQty=1, lines=[dict(product=self.item, qty=2)]
+        )["id"]
+        self.do("project", name="A")
+        self.do("project", name="B")
+        p, q = list(self.c.project_set.order_by("pk"))
+        cost = self.do(
+            "expense",
+            amount=20,
+            memo="Labour",
+            account="5900",
+            project=p.pk,
+            second_project=q.pk,
+            second_percent="20",
+        )
+        self.assertEqual(cost.data["second_project"], q.pk)
+        run = dict(recipe=recipe, output=output, qty=2, overhead=20, overhead_account="5900")
+        with self.assertRaisesRegex(ValueError, "scaled"):
+            self.do("produce", lines=[dict(product=self.item, qty=3)], **run)
+        doc = self.do("produce", lines=[dict(product=self.item, qty=4)], **run)
+        self.assertEqual(doc.total, 18000)
+        self.assertEqual(self.balance("5900"), 0)
+        self.assertEqual(self.balance("1200"), 42000)
+        self.reconcile()
+        self.reverse(doc)
+        self.assertEqual(self.reverse(cost).data["second_project"], q.pk)
+        self.reconcile()
+
+    def test_exact_match_rejects_ambiguity(self):
+        exp = self.do("expense", amount=40, memo="Fuel", account="5900")
+        row = self.c.statement_set.create(day=self.day, amount=-4000, reference="one")
+        line = dict(id=row.pk, entry=exp.entries.get(account__code="1010").pk)
+        self.do("match_exact", lines=[line])
+        self.reconcile()
+        self.do("unmatch", id=row.pk)
+        self.c.statement_set.create(day=self.day, amount=-4000, reference="two")
+        with self.assertRaisesRegex(ValueError, "matches changed"):
+            self.do("match_exact", lines=[line])
+
+    def test_payoff_before_due_and_reversal(self):
+        from .loans import schedule
+
+        loan = self.do("loan", **self.loan_terms())
+        values = dict(
+            loan=loan.pk,
+            installment=1,
+            payoff="yes",
+            principal="1000",
+            interest="4.15",
+            day="2024-01-18",
+            memo="Settlement",
+            account="5900",
+        )
+        pay = self.do("loan_payment", **values)
+        self.assertEqual(self.balance(loan.data["ledger"]), 0)
+        self.assertEqual(pay.total, 100415)
+        self.assertEqual(len(schedule(self.c, values)["rows"]), 1)
+        with self.assertRaisesRegex(ValueError, "paid off"):
+            self.do("loan_payment", **{**values, "installment": 2})
+        self.reconcile()
+        self.reverse(pay)
+        self.assertEqual(len(schedule(self.c, values)["rows"]), 3)
+        self.reconcile()
 
     def test_loan_schedule_rounding_and_controls(self):
         from .loans import schedule

@@ -9,6 +9,100 @@ from playwright.sync_api import expect, sync_playwright
 
 @override_settings(DEMO=False, PRODUCTION=False)
 class BrowserTests(StaticLiveServerTestCase):
+    def test_billing(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(7000)
+            page.goto(self.live_server_url)
+
+            def click(dest):
+                page.locator(f'[data-go="{dest}"]:visible').first.click()
+
+            def fill(**data):
+                for k, v in data.items():
+                    page.fill(f'[name="{k}"]', str(v))
+
+            click("auth:register")
+            fill(username="billing", password="Example-Secret-739!", name="Service Co")
+            page.locator("form button.primary").click()
+            click("inventory")
+            click("new:product")
+            fill(name="Repair", sku="R1", price=100)
+            page.select_option("[name=stock]", "no")
+            page.locator("form button.primary").click()
+            page.locator("#modal").wait_for(state="hidden")
+            page.locator(".sheet tbody tr").first.click()
+            page.get_by_text("Barcode label", exact=True).click()
+            expect(page.locator(".skuLabel svg rect")).to_have_count(20)
+            click("close")
+            click("billing")
+            click("new:bill_layout")
+            fill(heading="Service Counter", footer="Thank you")
+            page.evaluate("""() => {
+              const c=document.createElement('canvas');
+              c.width=160;
+              c.height=64;
+              c.getContext('2d').fillText('Logo',20,30);
+              return new Promise(resolve=>c.toBlob(blob=>{
+                const dt=new DataTransfer();
+                dt.items.add(new File([blob],'logo.png',{type:'image/png'}));
+                document.querySelector('[name=logo]').files=dt.files;
+                resolve();
+              }));
+            }""")
+            page.locator("form button.primary").click()
+            page.locator("#modal").wait_for(state="hidden")
+            page.keyboard.press("F2")
+            page.fill("#scanSku", "R1")
+            page.press("#scanSku", "Enter")
+            page.select_option("[name=cash]", "1000")
+            fill(split_amount="20", bill_discount="10")
+            click("bsDate")
+            page.fill("#bsEntry", "२०८२-०१-०१")
+            page.press("#bsEntry", "Enter")
+            expect(page.locator("[name=day]")).to_have_value("2025-04-14")
+            expect(page.locator(".summary")).to_contain_text("101.70")
+            click("hold")
+            page.locator("#modal").wait_for(state="hidden")
+            click("drafts")
+            page.get_by_text("Resume", exact=True).click()
+            expect(page.locator(".summary")).to_contain_text("81.70")
+            page.locator("form button.primary").click()
+            expect(page.locator("#modal")).to_contain_text("Bank · NPR 20.00")
+            page.select_option("#billPaper", "thermal58")
+            page.emulate_media(media="print")
+            page.evaluate(
+                "() => { window.print=()=>{window.receipt=document.querySelector('#billReceipt').innerText} }"
+            )
+            page.evaluate("document.querySelector('[data-go^=billPrint]').click()")
+            page.wait_for_function("window.receipt !== undefined")
+            self.assertIn("101.70", page.evaluate("window.receipt"))
+            self.assertIn("Service Counter", page.evaluate("window.receipt"))
+            self.assertNotIn("Gross profit", page.evaluate("window.receipt"))
+            page.emulate_media(media="screen")
+            click("close")
+            page.context.set_offline(True)
+            page.keyboard.press("F2")
+            page.fill("#scanSku", "R1")
+            page.press("#scanSku", "Enter")
+            page.once("dialog", lambda prompt: prompt.accept())
+            page.locator("form button.primary").click()
+            expect(page.locator("#drafts")).to_contain_text("1 queued")
+            self.assertNotIn("POS-00002", page.locator(".sheet").inner_text())
+            page.context.set_offline(False)
+            expect(page.locator(".sheet")).to_contain_text("POS-00002")
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            page.reload()
+            expect(page.locator(".sheet")).to_contain_text("POS-00002")
+            expect(page.locator(".sheet tbody tr")).to_have_count(2)
+            page.set_viewport_size({"width": 390, "height": 844})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth<=innerWidth"))
+            self.assertFalse(errors)
+            browser.close()
+
     def test_term_loans(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))
@@ -379,6 +473,13 @@ class BrowserTests(StaticLiveServerTestCase):
             click("new:employee")
             fill(name="Worker", department="Sales", code="A1", salary=35000)
             submit()
+            click("tab:Attendance")
+            click("new:attendance")
+            select("employee")
+            fill(overtime=90)
+            submit()
+            expect(page.locator(".sheet")).to_contain_text("Present")
+            click("tab:Employees")
             click("new:pay_run")
             page.fill("[name=period]", "2024-01")
             page.check("#salaryList input[type=checkbox]")
@@ -388,8 +489,15 @@ class BrowserTests(StaticLiveServerTestCase):
             expect(page.locator("dialog")).to_contain_text("SAL-")
             click("close")
             page.get_by_text("Pay salary", exact=True).click()
+            page.get_by_text("Attendance and additional earnings", exact=True).click()
+            page.select_option("[name=use_attendance]", "yes")
+            fill(hour_rate=200)
+            page.get_by_text("SSF, PF and CIT contributions", exact=True).click()
+            fill(PF_employee=10)
+            expect(page.locator(".summary")).to_contain_text("31,770.00")
             submit()
-            expect(page.locator("dialog")).to_contain_text("Total NPR 35,000.00")
+            expect(page.locator("dialog")).to_contain_text("Total NPR 35,300.00")
+            expect(page.locator("dialog")).to_contain_text("Take-home pay")
             click("close")
             click("tab:Assets")
             click("new:asset")

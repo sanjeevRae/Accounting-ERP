@@ -103,6 +103,15 @@ def schedule(c, data):
         principal, terms = loan.total, loan.data
         rows = amortize(principal, terms)
         for p in payments(c, loan).filter(reversal__isnull=True):
+            if p.data.get("payoff"):
+                rows = rows[: p.data["installment"]]
+                rows[-1].update(
+                    due=str(p.day),
+                    principal=p.data["principal"],
+                    interest=p.data["interest"],
+                    remaining=0,
+                    payment=p.total,
+                )
             rows[p.data["installment"] - 1].update(doc=p.pk, paid=str(p.day), voucher=p.number)
     return dict(rows=rows, principal=principal, interest=sum(r["interest"] for r in rows))
 
@@ -128,6 +137,8 @@ def repay(c, accounts, data, day, cash):
     require(loan.kind == "loan" and not hasattr(loan, "reversal"), "Select an active loan.")
     earlier = payments(c, loan)
     active = earlier.filter(reversal__isnull=True)
+    require(not active.filter(data__payoff=True).exists(), "Loan already paid off.")
+    payoff = data.get("payoff") == "yes"
     index = active.count()
     require(
         index < loan.data["months"] and str(index + 1) == str(data.get("installment")),
@@ -139,11 +150,19 @@ def repay(c, accounts, data, day, cash):
         "This installment differs from the original schedule. Review the agreement.",
     )
     require(
-        str(day) >= row["due"]
+        day >= loan.day
+        and (payoff or str(day) >= row["due"])
         and not earlier.filter(day__gt=day).exists()
         and not earlier.filter(reversal__day__gt=day).exists(),
         "Use a date on or after the due date and latest payment or reversal.",
     )
+    if payoff:
+        principal = row["remaining"] + row["principal"]
+        require(amount(data.get("principal")) == principal, "Review the current payoff balance.")
+        interest = amount(field(data, "interest", 25))
+        row.update(
+            principal=principal, interest=interest, payment=principal + interest, remaining=0
+        )
     expense = field(data, "account", 12)
     require(
         expense in accounts and expense not in CONTROL and accounts[expense].kind == "Expense",
@@ -159,6 +178,8 @@ def repay(c, accounts, data, day, cash):
         scheduled_due=row["due"],
         remaining=row["remaining"],
     )
+    if payoff:
+        info["payoff"] = True
     entries = [
         (info["ledger"], row["principal"]),
         (expense, row["interest"]),

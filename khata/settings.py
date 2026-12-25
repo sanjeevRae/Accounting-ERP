@@ -4,6 +4,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEMO = os.getenv("KHATA_DEMO") == "1"
+REQUIRE_MFA = os.getenv("KHATA_REQUIRE_MFA") == "1" and not DEMO
 PRODUCTION = os.getenv("KHATA_PRODUCTION") == "1"
 DEBUG = False
 SECRET_KEY = os.getenv("KHATA_SECRET_KEY")

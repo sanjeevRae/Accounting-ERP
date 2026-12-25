@@ -1,0 +1,250 @@
+"""Billing, stock identity and cheque controls, under execute's company lock."""
+
+from decimal import Decimal
+
+from django.db.models import Sum
+from django.utils.timezone import localdate
+
+from .engine import amount, fetch, field, lines, read_day, remaining, require, rounded
+from .models import Cheque, Document, Lot, Movement, Party, PriceRule, Product
+
+
+def discounted_rows(data, info):
+    rows = lines(data)
+    discount = amount(data.get("bill_discount"))
+    if not discount:
+        return rows
+    bases = [
+        rounded(amount(r.get("qty"), 1000) * amount(r.get("price")), 1000)
+        - amount(r.get("discount"))
+        for r in rows
+    ]
+    total = sum(bases)
+    require(min(bases) > 0 and discount < total, "Check discounts against line amounts.")
+    info["bill_discount"] = discount
+    # Cumulative rounding assigns every paisa once, including exempt lines.
+    allocated = running = 0
+    result = []
+    for row, base in zip(rows, bases):
+        running += base
+        target = rounded(discount * running, total)
+        share = target - allocated
+        require(share < base, "Invoice discount would leave an empty line.")
+        result.append({**row, "discount": str(Decimal(amount(row.get("discount")) + share) / 100)})
+        allocated = target
+    return result
+
+
+def tender(c, data, info, accounts, cash, total):
+    second = amount(data.get("split_amount"))
+    require(second < total, "Second tender must be less than the bill.")
+    result = [(cash, total - second)]
+    if second:
+        code = field(data, "split_account", 12)
+        require(
+            code != cash and code in accounts and accounts[code].book in ("bank", "cash"),
+            "Choose two distinct payment accounts.",
+        )
+        result.append((code, second))
+    ref = field(data, "payment_ref", 80, False)
+    if ref:
+        require(
+            any(accounts[k].book == "bank" for k, _ in result),
+            "Use a bank or wallet ledger for payment references.",
+        )
+        require(
+            not c.document_set.filter(
+                kind="pos", data__payment_ref__iexact=ref, reversal__isnull=True
+            ).exists(),
+            "Payment reference already posted.",
+        )
+        info["payment_ref"] = ref
+    info["tenders"] = [
+        dict(account=code, name=accounts[code].name, amount=value) for code, value in result
+    ]
+    return result
+
+
+def price_rule(c, data):
+    product = fetch(Product, c, data.get("product"))
+    tier = field(data, "tier", 16)
+    require(tier in ("Wholesale", "Dealer", "Customer"), "Select a pricing tier.")
+    customer = None
+    if tier == "Customer":
+        customer = fetch(Party, c, data.get("customer"))
+        require(customer.kind == "customer", "Choose a customer.")
+    price = amount(field(data, "price", 24))
+    key = dict(company=c, product=product, tier=tier, customer=customer)
+    if price:
+        PriceRule.objects.update_or_create(**key, defaults=dict(price=price))
+    else:
+        PriceRule.objects.filter(**key).delete()
+    return (
+        f"{tier} price {product.sku} · {customer.name if customer else 'all'} · {price / 100:.2f}"
+    )
+
+
+def tracked_movements(c, doc, moves, data, original):
+    result = []
+    rows = (
+        {str(r["product"]): r for r in data.get("lines", [])}
+        if doc.kind in ("sale", "pos", "purchase")
+        else {}
+    )
+    for product, q, value, *location in moves:
+        warehouse = location[0] if location else doc.data["warehouse"]
+        lot = None
+        if product.tracking != "none":
+            if doc.kind == "reversal":
+                lot = original.moves.get(product=product, warehouse=warehouse).lot
+            elif doc.kind in ("credit", "debit"):
+                lot = c.document_set.get(pk=doc.data["against"]).moves.get(product=product).lot
+            else:
+                require(
+                    doc.kind in ("purchase", "sale", "pos", "transfer"),
+                    "Tracked stock requires a purchase, sale, transfer or return.",
+                )
+                row = rows.get(str(product.pk), data)
+                code = field(row, "lot", 60).upper()
+                require(len(code) <= 60, "Shorten the lot or serial number.")
+                lot = Lot.objects.filter(company=c, product=product, code=code).first()
+                if doc.kind == "purchase":
+                    made = read_day(row["manufactured"]) if row.get("manufactured") else None
+                    expiry = read_day(row["expiry"]) if row.get("expiry") else None
+                    require(not made or made <= doc.day, "Manufacture date exceeds purchase date.")
+                    require(not expiry or expiry >= doc.day, "Cannot purchase expired stock.")
+                    if lot:
+                        require(
+                            product.tracking != "serial"
+                            or not lot.movement_set.filter(
+                                document__kind="purchase", document__reversal__isnull=True
+                            ).exists(),
+                            "Serial number already purchased.",
+                        )
+                        require(
+                            (made, expiry) == (lot.manufactured, lot.expiry),
+                            "Existing batch dates differ.",
+                        )
+                    else:
+                        lot = Lot.objects.create(
+                            company=c, product=product, code=code, manufactured=made, expiry=expiry
+                        )
+                require(lot, "Unknown batch or serial for this product.")
+                if doc.kind in ("sale", "pos"):
+                    require(not lot.expiry or lot.expiry >= doc.day, "Cannot sell expired stock.")
+            require(lot, "Missing lot identity.")
+            if product.tracking == "serial":
+                require(abs(q) == 1000, "Post one unit per serial number.")
+                if q > 0 and doc.kind not in ("transfer", "reversal"):
+                    require(
+                        not lot.movement_set.aggregate(q=Sum("quantity"))["q"],
+                        "Serial already in stock.",
+                    )
+            if q < 0:
+                available = (
+                    lot.movement_set.filter(warehouse=warehouse).aggregate(q=Sum("quantity"))["q"]
+                    or 0
+                )
+                require(available >= -q, "Insufficient stock in this batch or serial.")
+            for line in doc.data.get("lines", []):
+                if line["product"] == product.pk:
+                    line.update(lot=lot.code, expiry=str(lot.expiry) if lot.expiry else "")
+        result.append(
+            Movement(
+                document=doc, product=product, quantity=q, value=value, warehouse=warehouse, lot=lot
+            )
+        )
+    if any(m.lot_id for m in result) and doc.data.get("lines"):
+        doc.save(update_fields=["data"])
+    Movement.objects.bulk_create(result)
+
+
+def cheque(c, user, data):
+    from .engine import post
+
+    if data["action"] == "cheque":
+        bill = fetch(Document, c, data.get("bill"))
+        value = amount(data.get("amount"))
+        due = read_day(data.get("due"))
+        require(
+            bill.kind in ("sale", "purchase") and not hasattr(bill, "reversal") and due >= bill.day,
+            "Select a valid bill and cheque date.",
+        )
+        reserved = (
+            c.cheque_set.filter(bill=bill, status="Pending").aggregate(value=Sum("amount"))["value"]
+            or 0
+        )
+        require(0 < value <= remaining(bill) - reserved, "Cheque exceeds unreserved balance.")
+        item = Cheque.objects.create(
+            company=c,
+            number=field(data, "number", 50).upper(),
+            bank=c.account_set.get(book="bank", code=data.get("bank")),
+            bill=bill,
+            due=due,
+            amount=value,
+        )
+    else:
+        item = fetch(Cheque, c, data.get("id"))
+        require(item.status == "Pending", "Cheque already processed.")
+        item.status = field(data, "status", 16)
+        require(item.status in ("Cancelled", "Bounced", "Deposited"), "Choose a cheque action.")
+        if item.status == "Deposited":
+            require(item.due <= localdate(), "Cheque is not due yet.")
+            bill = item.bill
+            item.settlement = post(
+                c,
+                user,
+                "receipt" if bill.kind == "sale" else "payment",
+                dict(
+                    day=str(localdate()),
+                    party=bill.party_id,
+                    cash=item.bank.code,
+                    memo="Cheque " + item.number,
+                    lines=[dict(invoice=bill.pk, amount=str(Decimal(item.amount) / 100))],
+                ),
+            )
+        item.save()
+    return f"Cheque {item.number} · {item.status}", (
+        {"doc": item.settlement_id} if item.settlement_id else {}
+    )
+
+
+def save_layout(c, data):
+    import base64
+    import struct
+    import zlib
+
+    from .models import BillLayout
+
+    paper = field(data, "paper", 12)
+    require(paper in ("A4", "A5", "thermal58", "thermal80"), "Unsupported paper size.")
+    previous = c.billlayout_set.last()
+    logo = previous.logo if previous and data.get("remove_logo") != "yes" else b""
+    if data.get("pixels"):
+        # Only accept a fixed-size RGBA pixel buffer. Never serve uploaded file bytes.
+        pixels = base64.b64decode(field(data, "pixels", 55000), validate=True)
+        require(len(pixels) == 160 * 64 * 4, "Check logo size.")
+
+        def chunk(name, body):
+            return (
+                struct.pack(">I", len(body))
+                + name
+                + body
+                + struct.pack(">I", zlib.crc32(name + body))
+            )
+
+        rows = b"".join(b"\0" + pixels[i : i + 640] for i in range(0, len(pixels), 640))
+        logo = (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 160, 64, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b"")
+        )
+    layout = BillLayout.objects.create(
+        company=c,
+        paper=paper,
+        heading=field(data, "heading", 100, False),
+        footer=field(data, "footer", 350, False),
+        logo=logo,
+    )
+    return f"Saved bill layout #{layout.pk} · {paper}"

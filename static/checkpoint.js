@@ -1,6 +1,7 @@
 "use strict";
 // A draft keeps the same request key across a browser crash, retry or lost response.
 const checkpoints = (() => {
+  const queued = new Map();
   const drafts = new Map(),
     pending = new Map();
   const labels = {
@@ -97,8 +98,10 @@ const checkpoints = (() => {
         id === "place"
           ? last === JSON.stringify(value)
           : drafts.get(id) === value
-      )
+      ) {
         localStorage.setItem(prefix + id, data.split(",")[1]);
+        return true;
+      }
     } catch {
       key = null;
     }
@@ -120,11 +123,15 @@ const checkpoints = (() => {
   function count() {
     const el = $("#drafts");
     if (el)
-      el.textContent = "Drafts" + (drafts.size ? " (" + drafts.size + ")" : "");
+      el.textContent =
+        "Drafts" +
+        (drafts.size ? " (" + drafts.size + ")" : "") +
+        (queued.size ? " · " + queued.size + " queued" : "");
   }
   function forget(id) {
     clearTimeout(pending.get(id));
     pending.delete(id);
+    queued.delete(id);
     drafts.delete(id);
     try {
       localStorage.removeItem(prefix + id);
@@ -155,6 +162,7 @@ const checkpoints = (() => {
         d,
         res.saved ? "Draft saved" : "Newer edits exist. Reload to check.",
       );
+      return res.saved;
     } catch {
       status(
         d,
@@ -211,11 +219,88 @@ const checkpoints = (() => {
       setTimeout(() => sync(d), 260),
     );
   }
+  // Only an explicit submit in this tab authorizes automatic replay.
+  // Restarts recover the encrypted draft for manual review.
+  async function queueSale(form, data) {
+    const id = form.dataset.key,
+      d = drafts.get(id);
+    if (
+      !d ||
+      !(await mirror(id, d)) ||
+      drafts.get(id) !== d ||
+      !form.isConnected
+    )
+      throw Error("Cannot confirm device storage. Keep this bill open.");
+    clearTimeout(pending.get(id));
+    pending.delete(id);
+    const shift = S.shifts.find(
+      (s) => !s.ended && s.cashier__username === S.username,
+    );
+    queued.set(id, {
+      ...data,
+      key: id,
+      action: "pos",
+      cid: S.company.id,
+      queued_scope: S.scope,
+      queued_shift: shift?.id || 0,
+    });
+    modal.close();
+    count();
+    toast("Queued on this device · keep this tab open");
+    if (navigator.onLine) flushSales();
+  }
+  let flushing = false;
+  async function flushSales() {
+    if (flushing || !queued.size) return;
+    flushing = true;
+    let posted = 0,
+      error = "";
+    try {
+      for (const [id, payload] of [...queued]) {
+        if (!queued.has(id)) continue;
+        sending(id);
+        try {
+          await api(payload);
+          sending(id, true);
+          forget(id);
+          posted++;
+        } catch (e) {
+          queued.delete(id);
+          error = e.message;
+          const d = drafts.get(id);
+          if (d) sync(d);
+        }
+      }
+      if (posted) await refresh();
+    } catch (e) {
+      error = e.message;
+    } finally {
+      flushing = false;
+      count();
+      if (modal.open && modal.querySelector(".draftrow")) list();
+      toast(
+        posted +
+          " offline sale(s) posted" +
+          (error ? " · Check Drafts and Billing · " + error : ""),
+      );
+    }
+  }
+  async function hold() {
+    capture();
+    const f = modal.querySelector("form");
+    const d = drafts.get(f?.dataset.key);
+    if (!d) return;
+    clearTimeout(pending.get(d.key));
+    if ((await sync(d)) && drafts.get(d.key) === d && f.isConnected) {
+      modal.close();
+      toast("Saved in Drafts");
+    }
+  }
   function list() {
     const sorted = [...drafts.values()].sort((a, b) => b.revision - a.revision);
     show(
       "Unfinished work",
-      `<p>Drafts have no accounting impact. Review the current figures before posting.</p>${sorted.map((d) => `<div class="draftrow"><div><b>${esc(labels[d.kind])}</b><small>${esc(d.fields.memo || d.fields.name || S.p[d.fields.party]?.name || "")} · ${new Date(d.revision).toLocaleString()}</small></div>${button("Resume", "resume:" + d.key, "", "primary")}${button("Discard", "discard:" + d.key, "", "bare")}</div>`).join("") || "<p>All caught up.</p>"}`,
+      `<p>Drafts have no accounting impact. Review the current figures before posting.</p>${sorted.map((d) => `<div class="draftrow"><div><b>${esc(labels[d.kind])}</b><small>${esc(d.fields.memo || d.fields.name || S.p[d.fields.party]?.name || "")} · ${new Date(d.revision).toLocaleString()}</small></div>${queued.has(d.key) ? badge("Queued", "blue") : button("Resume", "resume:" + d.key, "", "primary") + button("Discard", "discard:" + d.key, "", "bare")}</div>`).join("") || "<p>All caught up.</p>"}`,
     );
   }
   function restoreFields(parent, values) {
@@ -260,6 +345,7 @@ const checkpoints = (() => {
       f.dataset.key = d.key;
       restoreFields(f, d.fields);
       financeFields();
+      if (f.elements.use_attendance) attendanceTotal(f);
       if (["receipt", "payment"].includes(d.kind)) {
         allocations();
         for (const row of $$(".line")) {
@@ -272,7 +358,10 @@ const checkpoints = (() => {
         $("#lines").replaceChildren();
         for (const row of d.rows) {
           addLine();
-          restoreFields($("#lines").lastElementChild, row);
+          const line = $("#lines").lastElementChild;
+          restoreFields(line, row);
+          trackingInputs(line);
+          restoreFields(line, row);
         }
       }
       calculate();
@@ -391,12 +480,28 @@ const checkpoints = (() => {
   document.addEventListener("click", (e) => {
     if (e.target.closest('[data-go="remove"],[data-go="add"]')) capture();
   });
-  window.addEventListener("online", () => drafts.forEach(sync));
+  window.addEventListener("online", () => {
+    drafts.forEach((d) => {
+      if (!queued.has(d.key)) sync(d);
+    });
+    flushSales();
+  });
   window.addEventListener("pagehide", () => {
     for (const id of pending.keys()) {
       const d = drafts.get(id);
       if (d) sync(d);
     }
   });
-  return { boot, handle, forget, open, savePlace, count, capture, sending };
+  return {
+    queueSale,
+    hold,
+    boot,
+    handle,
+    forget,
+    open,
+    savePlace,
+    count,
+    capture,
+    sending,
+  };
 })();

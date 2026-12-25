@@ -12,6 +12,7 @@ function loanRegister() {
     if (d.kind !== "loan_payment" || d.reversed) continue;
     const row = paid.get(d.data.loan) || { count: 0, interest: 0 };
     row.count++;
+    if (d.data.payoff) row.closed = true;
     row.interest += d.data.interest;
     paid.set(d.data.loan, row);
   }
@@ -37,7 +38,7 @@ function loanRegister() {
         .map((d) => {
           const x = d.data,
             p = paid.get(d.id) || { count: 0, interest: 0 };
-          const next = x.dues[p.count];
+          const next = !p.closed && x.dues[p.count];
           return [
             "loanPlan:" + d.id,
             esc(x.lender) +
@@ -49,7 +50,7 @@ function loanRegister() {
             d.day,
             x.annual_rate / 100 + "%",
             money(d.total),
-            p.count + " / " + x.months,
+            p.closed ? "Paid off" : p.count + " / " + x.months,
             money(p.interest),
             money(-glBalance(x.ledger)),
             next
@@ -186,11 +187,38 @@ async function showLoan(id) {
     "Loan schedule · " + esc(x.reference),
     `<p>${esc(x.lender)} · ${x.annual_rate / 100}% per year · ${x.method === "emi" ? "Fixed payment" : "Equal principal"} · NPR</p>
     <div class="actions">${button("Original voucher", "doc:" + id)}${button("Ledger", "ledger:" + x.ledger)}${button("CSV", "loanCSV", "download")}
+    ${S.write && due ? '<button type="button" id="payoffLoan">Pay off loan</button>' : ""}
     ${S.write && due && due.due <= S.today ? '<button type="button" id="payLoan" class="primary">Record installment ' + due.number + "</button>" : ""}</div>
     <p>${due ? "Next due " + due.due + " · NPR " + fmt(due.payment) : "Fully repaid"}</p>
     <div id="loanRows">${loanTable(plan)}</div>`,
     true,
   );
+  const payoff = $("#payoffLoan");
+  if (payoff)
+    payoff.onclick = () => {
+      const principal = due.principal + due.remaining;
+      financeDialog(
+        "loan_payment",
+        hidden("loan", id) +
+          hidden("installment", due.number) +
+          hidden("payoff", "yes") +
+          hidden("principal", (principal / 100).toFixed(2)) +
+          '<p class="full">Settle all outstanding principal of NPR ' +
+          fmt(principal) +
+          ". Enter interest from the lender’s closing statement. Future installments will be removed from the forecast.</p>" +
+          todayField() +
+          cashField() +
+          input("interest", "Final interest (NPR)", "", "number") +
+          select(
+            "account",
+            "Interest expense account",
+            accounts("Expense"),
+            "5900",
+          ) +
+          input("memo", "Description", "Full payoff · " + x.reference),
+        "Post full payoff",
+      );
+    };
   const pay = $("#payLoan");
   if (pay)
     pay.onclick = () =>

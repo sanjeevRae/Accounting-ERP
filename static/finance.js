@@ -159,10 +159,21 @@ function payRows() {
 }
 function salaryTotal() {
   const selected = payRows();
-  const total = sum(
-    selected,
-    (r) => Math.round(r.amount * 100) - Math.round(r.tds * 100),
-  );
+  const total = sum(selected, (r) => {
+    const gross = Math.round(r.amount * 100);
+    return (
+      gross -
+      Math.round(r.tds * 100) -
+      sum(["SSF", "PF", "CIT"], (fund) =>
+        Math.floor(
+          (gross *
+            Math.round(Number($("[name=" + fund + "_employee]").value) * 100) +
+            5000) /
+            10000,
+        ),
+      )
+    );
+  });
   $("#payTotal").textContent =
     selected.length + " selected · Net payment NPR " + fmt(total);
 }
@@ -196,6 +207,8 @@ const financeTitles = {
   funds: "Funds transfer",
   tax_payment: "Record tax settlement",
   journal_policy: "Manual journal policy",
+  attendance: "Record attendance",
+  ledger_group: "Change ledger group",
   journal_review: "Review journal",
   schedule: "New monthly schedule",
   installment: "Post installment",
@@ -507,6 +520,44 @@ function financeDialog(kind, body, submit, wide = false) {
   );
 }
 function financeForm(kind, id) {
+  if (kind === "attendance") {
+    const a = S.attendance.find((r) => r.id == id);
+    return financeDialog(
+      kind,
+      select(
+        "employee",
+        "Employee",
+        S.staff.map((e) => [e.id, e.name]),
+        a?.employee_id,
+      ) +
+        input(
+          "day",
+          "Attendance date",
+          a?.day || S.today,
+          "date",
+          'max="' + S.today + '"',
+        ) +
+        select(
+          "status",
+          "Status",
+          ["Present", "Paid leave", "Unpaid leave", "Absent"].map((s) => [
+            s,
+            s,
+          ]),
+          a?.status || "Present",
+          "",
+        ) +
+        input(
+          "overtime",
+          "Overtime (minutes)",
+          a?.overtime || 0,
+          "number",
+          "max=1440",
+        ) +
+        "<p>Saving replaces the selected employee’s record for that day until payroll is posted.</p>",
+      "Save attendance",
+    );
+  }
   if (kind === "loan") return loanForm();
   if (kind === "writeoff") {
     const bill = S.d[id],
@@ -538,6 +589,7 @@ function financeForm(kind, id) {
       input("period", "Salary month (AD)", S.today.slice(0, 7), "month") +
       todayField() +
       cashField() +
+      contributionFields(true) +
       '<p>Enter gross salary and manually verified withholding. Each selected employee receives a separate voucher.</p><div class="full" id="salaryList"></div><div class="full" id="payTotal"></div>';
     financeDialog(kind, fields, "Post selected payments", true);
     salaryList();
@@ -564,6 +616,17 @@ function financeForm(kind, id) {
       note(
         esc(j.payload.memo) + " · " + j.day + " · " + esc(j.author__username),
       ) +
+      (j.payload.second_project
+        ? note(
+            "Second project · " +
+              esc(
+                S.projects.find((p) => p.id === j.payload.second_project)?.name,
+              ) +
+              " · " +
+              esc(j.payload.second_percent) +
+              "%",
+          )
+        : "") +
       (j.payload.project
         ? note(
             "Project · " +
@@ -831,7 +894,10 @@ function forecastReport(rows) {
   );
   for (const d of live) {
     if (d.kind === "loan_payment")
-      paid.set(d.data.loan, (paid.get(d.data.loan) || 0) + 1);
+      paid.set(
+        d.data.loan,
+        d.data.payoff ? Infinity : (paid.get(d.data.loan) || 0) + 1,
+      );
     for (const a of d.allocations)
       applied.set(a.invoice, (applied.get(a.invoice) || 0) + a.amount);
   }
@@ -1051,4 +1117,136 @@ function monthlyReport(rows) {
       ),
     ],
   );
+}
+
+function contributionFields(batch) {
+  return (
+    '<details class="full"><summary>SSF, PF and CIT contributions</summary><p>Enter reviewed rates for the applicable funds. ' +
+    (batch
+      ? "Rates apply to each selected gross salary."
+      : "Leave base blank to use gross salary.") +
+    '</p><div class="fields">' +
+    (batch
+      ? ""
+      : input(
+          "contribution_base",
+          "Contribution base (NPR)",
+          "",
+          "number",
+          "",
+          true,
+        )) +
+    ["SSF", "PF", "CIT"]
+      .map(
+        (k) =>
+          input(
+            k + "_employee",
+            k + " · employee %",
+            0,
+            "number",
+            "max=100",
+            true,
+          ) +
+          input(
+            k + "_employer",
+            k + " · employer %",
+            0,
+            "number",
+            "max=100",
+            true,
+          ),
+      )
+      .join("") +
+    "</div></details>"
+  );
+}
+function paySlip(d) {
+  const a = d.data;
+  return (
+    "<h2>Payslip · " +
+    esc(a.period) +
+    "</h2>" +
+    table(
+      ["Earnings and deductions", "NPR"],
+      [
+        ...(a.earnings
+          ? [
+              ["", "Basic", money(a.earnings.basic)],
+              ["", "Overtime", money(a.earnings.overtime)],
+              ["", "Bonus", money(a.earnings.bonus)],
+              ["", "Allowances", money(a.earnings.allowances)],
+              ["", "Unpaid time", money(-a.earnings.deduction)],
+            ]
+          : []),
+        ["", "Gross salary", money(d.total)],
+        ["", "Tax withheld", money(a.tds || 0)],
+        ...Object.entries(a.contributions || {}).flatMap(([k, v]) => [
+          [
+            "",
+            esc(k) + " employee (" + v.employee_rate / 100 + "%)",
+            money(v.employee),
+          ],
+          [
+            "",
+            esc(k) + " employer (" + v.employer_rate / 100 + "%)",
+            money(v.employer),
+          ],
+        ]),
+        ["", "Take-home pay", money(a.net_pay ?? d.total - (a.tds || 0))],
+      ],
+    )
+  );
+}
+
+function attendanceFields() {
+  return (
+    '<details class="full"><summary>Attendance and additional earnings</summary><div class="fields">' +
+    select("use_attendance", "Use attendance calculation", yn, "no", "") +
+    ["hour_rate", "day_rate", "bonus", "allowances"]
+      .map((k, i) =>
+        input(
+          k,
+          ["Overtime per hour", "Unpaid day deduction", "Bonus", "Allowances"][
+            i
+          ],
+          0,
+          "number",
+          "",
+          true,
+        ),
+      )
+      .join("") +
+    '</div><p id="attendanceReview">Only recorded days count. Check the month before posting.</p></details>'
+  );
+}
+function attendanceTotal(f) {
+  const el = f.elements,
+    enabled = el.use_attendance.value === "yes";
+  el.amount.readOnly = enabled;
+  if (!enabled) return;
+  const rows = S.attendance.filter(
+    (r) =>
+      r.employee_id == el.employee.value &&
+      r.day.slice(0, 7) === el.period.value,
+  );
+  const overtime = sum(rows, (r) => r.overtime);
+  const unpaid = rows.filter((r) =>
+    ["Unpaid leave", "Absent"].includes(r.status),
+  ).length;
+  const cents = (k) => Math.round(Number(el[k].value) * 100);
+  const salary = S.staff.find((e) => e.id == el.employee.value).salary;
+  const gross =
+    salary +
+    Math.round((overtime * cents("hour_rate")) / 60) +
+    cents("bonus") +
+    cents("allowances") -
+    unpaid * cents("day_rate");
+  el.amount.value = (gross / 100).toFixed(2);
+  $("#attendanceReview").textContent =
+    rows.length +
+    " recorded days · " +
+    unpaid +
+    " unpaid · " +
+    overtime +
+    " overtime minutes. Only recorded days count.";
 }

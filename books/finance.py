@@ -250,6 +250,9 @@ def finance(c, user, role, action, data):
         )
         if data.get("project"):
             payload["project"] = fetch(Project, c, data["project"]).pk
+        from .engine import project_share
+
+        payload.update(project_share(c, data))
         req = JournalRequest.objects.create(
             company=c, author=user, day=day, payload=payload, total=total
         )
@@ -298,6 +301,17 @@ def finance(c, user, role, action, data):
                     employee=row["employee"],
                     amount=row.get("amount"),
                     tds=row.get("tds"),
+                    **{
+                        key: data.get(key)
+                        for key in (
+                            "SSF_employee",
+                            "SSF_employer",
+                            "PF_employee",
+                            "PF_employer",
+                            "CIT_employee",
+                            "CIT_employer",
+                        )
+                    },
                 ),
             )
             ids.append(doc.pk)
