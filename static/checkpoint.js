@@ -5,6 +5,7 @@ const checkpoints = (() => {
   const drafts = new Map(),
     pending = new Map();
   const labels = {
+    ...controlForms,
     ...kinds,
     ...extraTitles,
     schedule: financeTitles.schedule,
@@ -34,6 +35,9 @@ const checkpoints = (() => {
     bookWarehouse,
     voucherKind,
     partyFilter,
+    pinned,
+    recentDocs,
+    compact: document.body.classList.contains("compact"),
     filter: $("#filter")?.value || "",
   });
   let filterTimer;
@@ -51,6 +55,15 @@ const checkpoints = (() => {
   function setPlace(p) {
     if (!p || !Object.hasOwn(pages, p.page)) return;
     page = p.page;
+    if (Array.isArray(p.pinned))
+      pinned = p.pinned
+        .filter((k) => S.accounts.some((a) => a.code === k))
+        .slice(0, 10);
+    if (Array.isArray(p.recentDocs))
+      recentDocs = p.recentDocs
+        .filter((id) => Number.isInteger(id) && S.d[id])
+        .slice(0, 5);
+    document.body.classList.toggle("compact", p.compact === true);
     tab = typeof p.tab === "string" ? p.tab : "";
     if (["3", "6", "12"].includes(p.period)) period = p.period;
     if (S.accounts.some((a) => a.code === p.account)) account = p.account;

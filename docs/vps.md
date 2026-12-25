@@ -79,3 +79,37 @@ The final command invalidates restored sessions. Compare closed periods, open bi
 ## Upgrade and rollback
 
 Schedule downtime for incompatible changes. Record the deployed source revision, archive its image, take a verified backup, review the migration plan on staging and inspect the release checklist. Stop web writes, build the updated image, run migrations once and bring the web service back. Verify health and reconciliation before reopening access. For an incompatible schema rollback restore the prior code and matched backup in isolation. Reconcile transactions entered after the backup separately. SQLite development files are not automatically imported into PostgreSQL.
+
+## Control desk deployment
+
+Use migrations through 0016. Ensure `deploy/init.sql` is readable inside the PostgreSQL container (0644 for that SQL file). Keep `.env` at 0600. The database health check connects with the application role. A server with a missing role or an unreadable initialization script should fail the check. If initialization fails, inspect logs and repair the role and ownership with the database administrator before retrying. Preserve any existing database volume.
+
+`KHATA_IDLE_MINUTES` defaults to 30 and accepts 1 through 480. A device is checked on authenticated requests. Require MFA on all dedicated logins, including portal users, after verifying enrollment and recovery.
+
+To enable daily due postings and integrity checks on a Linux systemd host with the repository in /opt/khata, verify the Docker binary path in the service first. Review every schedule flagged Auto before starting the service. Its first run can post overdue installments immediately.
+
+```sh
+sudo install -m 644 deploy/khata-maintenance.service deploy/khata-maintenance.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start khata-maintenance.service
+sudo systemctl enable --now khata-maintenance.timer
+sudo journalctl -u khata-maintenance.service --no-pager
+```
+
+The timer runs at 00:30 Kathmandu time. Review any failed service promptly. An error stops the service before subsequent commands. Run `verify_books` independently after correcting an error. A locked period needs accountant review. The verifier takes company locks while reconciling, so use low-traffic hours. Check memory use on a representative book.
+
+### Evidence scanning
+
+To enable ClamAV, install and update a host daemon with a Unix socket at /run/clamav/clamd.ctl. Grant the web service UID 10001 permission to use the socket. Restrict the socket to authorized users. Start with `docker compose -f compose.yaml -f deploy/clamav.yaml up -d` and include both files when recreating web. Check the socket path inside web after each update. Evidence uploads fail closed when the socket is configured but unavailable or the scanner does not report a clean response. Without the override, upload format and size checks run without virus scanning. Test the actual daemon on staging before allowing uploads.
+
+### Event archive and restore drill
+
+Use the backup script matching the running release and schema. The script writes a signed event archive next to the database dump and checks it against current events. Both files are sensitive. The archive uses the deployment key, covers the event records present at export, and can coexist with newer events. A valid archive cannot prove that an attacker with the deployment key has not replaced both the database and archive. Use an independent append-only or retention-locked backup destination, separate credentials and independent monitoring. Retain the deployment key separately. Compare with earlier protected snapshots after an incident.
+
+On a separate staging machine with Docker Compose, matching application image, protected environment file and adequate free space, supply absolute paths to a trusted dump and its event archive.
+
+```sh
+bash deploy/restore-drill.sh /secure/khata.dump /secure/khata.dump.events
+```
+
+This creates a randomly named isolated Compose project, restores the database, migrates, reconciles, compares the archived events and removes that temporary project and its own volume. The event file is optional for pre-upgrade dumps. Record the elapsed time and verify business totals independently. Physical disaster recovery still needs the actual provider's WAL archive, base backups and a tested recovery point. Daily dumps alone do not provide point-in-time recovery.

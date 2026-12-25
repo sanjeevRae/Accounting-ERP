@@ -395,7 +395,10 @@ def operate(c, user, role, action, data):
         msg = f"Closed shift #{shift.pk}, variance NPR {(shift.counted - shift.expected) / 100:.2f}"
     elif action == "evidence":
         doc = fetch(Document, c, data.get("id"))
-        require(doc.kind != "payroll" or role == "Owner", "Payroll is restricted.")
+        require(
+            doc.kind not in ("payroll", "staff_advance") or role == "Owner",
+            "Payroll is restricted.",
+        )
         name = field(data, "filename", 120)
         content = base64.b64decode(field(data, "content", 3000000), validate=True)
         types = {
@@ -411,6 +414,9 @@ def operate(c, user, role, action, data):
             ),
             "Attach a PDF, JPG or PNG up to 2 MB.",
         )
+        from .security import scan
+
+        scan(content)
         Evidence.objects.create(
             company=c,
             document=doc,

@@ -674,7 +674,8 @@ function operationForm(kind, id) {
           "Original item",
           d.data.lines.map((l) => [l.product, l.name + " · " + l.qty / 1000]),
         ) +
-        qtyField() +
+        qtyField("qty", "Base units returned") +
+        input("lot", "Batch or serials if multiple", "", "text", "", true) +
         cashField() +
         memoField(false) +
         `<p class="full">Apply the original rates and VAT to ${d.number}. Reduce the outstanding balance first and post any excess as a refund to the selected account.</p>`;

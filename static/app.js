@@ -37,6 +37,7 @@ const badge = (label, style = "") =>
   `<span class="badge ${style}">${esc(label)}</span>`;
 const brand = `<div class="brand"><svg width="32" height="32" viewBox="0 0 36 36" fill="currentColor"><path d="M2 8 17 1l16 7-16 7z"/><path d="M2 13l15 7 16-7v7l-16 7L2 20z" opacity=".76"/><path d="M2 24l15 7 16-7v5l-16 7L2 29z"/></svg>Khata <small>ERP</small></div>`;
 const pages = {
+  controls: ["Control desk", "sliders-horizontal"],
   operations: ["Operations", "layers"],
   dashboard: ["Dashboard", "layout-dashboard"],
   billing: ["Billing", "receipt-text"],
@@ -82,6 +83,8 @@ const glyphs = {
   depreciation: "calendar-check",
   reversal: "undo-2",
 };
+let pinned = [],
+  recentDocs = [];
 let S = {},
   page = "dashboard",
   tab = "",
@@ -202,7 +205,7 @@ async function refresh() {
     S.balances = new Map();
     for (const e of S.entries)
       S.balances.set(e.code, (S.balances.get(e.code) || 0) + e.amount);
-    S.write = S.role !== "Viewer";
+    S.write = S.role !== "Viewer" && !S.access.requests_only;
     rangeFrom ||= S.fy;
     rangeTo ||= S.today;
   }
@@ -223,6 +226,7 @@ function render() {
       "</article></div>";
     return;
   }
+  if (S.portals?.length) return portalView();
   if (S.guest || !S.company) {
     auth();
     return;
@@ -231,7 +235,7 @@ function render() {
   $("#app").innerHTML = `<aside>${brand}
  ${button(`<span class="companyLogo">${icon("building-2")}</span><span>${esc(S.company.name)}</span>${icon("chevrons-up-down")}`, "companies", "", "company")}
  <nav><small>Workspace</small>${["dashboard", "billing", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
- <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", "operations", "resources", "reports"].map(nav).join("")}</nav>
+ <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", "operations", "resources", "controls", "reports"].map(nav).join("")}</nav>
  <div class="bottom">${nav("audit")}${nav("settings")}</div>
  </aside><div class="veil" data-go="menu"></div>
  <main><div class="top">
@@ -501,7 +505,7 @@ function report() {
       (e) => e.amount,
     );
     return (
-      `<div class="bar">${choose("account", Object.fromEntries(S.accounts.map((a) => [a.code, a.code + " · " + a.name])), account)}</div>` +
+      `<div class="bar">${choose("account", Object.fromEntries(S.accounts.map((a) => [a.code, a.code + " · " + a.name])), account)}${button(pinned.includes(account) ? "Unpin" : "Pin ledger", "pinLedger", "star")}</div>` +
       table(
         ["Date", "Voucher", "Description", "Debit", "Credit", "Balance (Dr +)"],
         [
@@ -656,6 +660,7 @@ function report() {
   }
 }
 function workspace() {
+  if (page === "controls") return controlsView();
   if (page === "billing") return billingView();
   if (page === "registers") return registerView();
   if (page === "finance") return financeView();
@@ -1054,6 +1059,8 @@ function settingsPage() {
 }
 
 function detail(id) {
+  recentDocs = [Number(id), ...recentDocs.filter((k) => k != id)].slice(0, 5);
+  checkpoints.savePlace();
   const d = S.d[id],
     rows = d.data.lines;
   const entity = ([name, pan, address]) =>
@@ -1075,7 +1082,7 @@ function detail(id) {
              (r.lot
                ? "<small>" + esc(r.lot) + " " + esc(r.expiry) + "</small>"
                : ""),
-           r.qty / 1000 + " " + esc(r.unit),
+           billedUnits(r),
            money(r.price),
            money(r.discount),
            r.taxable ? "Taxable" : r.zero_rated ? "Zero-rated" : "Exempt",
@@ -1125,9 +1132,10 @@ function detail(id) {
  ${d.data.second_project ? '<p class="internal">Cost centres · ' + esc(S.projects.find((p) => p.id === d.data.project)?.name) + " / " + esc(S.projects.find((p) => p.id === d.data.second_project)?.name) + " (" + esc(d.data.second_percent) + "%)</p>" : ""}
  ${d.data.recipe ? "<p>Bill of materials · version " + d.data.version + "</p>" : ""}
  ${d.data.overhead ? "<p>Overhead absorbed · NPR " + fmt(d.data.overhead) + "</p>" : ""}
+ ${documentTools(d)}
  ${billingDetail(d)}
  ${extras(d)}
- <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["payroll", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["payroll", "staff_advance", "scrap", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,
@@ -1159,6 +1167,7 @@ function download(source = document) {
 }
 function go(dest, el) {
   const [key, arg, id] = dest.split(":");
+  if (controlAction(key, arg, el)) return;
   if (pages[key] || ["all", "ledger", "tab", "fy", "overdue"].includes(key)) {
     modal.close();
     if (pages[key]) {
@@ -1435,8 +1444,22 @@ function go(dest, el) {
   }
 }
 function searchAll(q) {
+  const ledger = (a) => [
+    a.code + " · " + a.name,
+    "ledger:" + a.code,
+    pinned.includes(a.code) ? "star" : "book-open",
+  ];
   const rows = [
+    ...S.accounts.filter((a) => pinned.includes(a.code)).map(ledger),
+    ...recentDocs
+      .filter((id) => S.d[id])
+      .map((id) => [
+        S.d[id].number + " · " + partyName(S.d[id]),
+        "doc:" + id,
+        "history",
+      ]),
     ...Object.entries(pages).map(([k, [l, i]]) => [l, k, i]),
+    ...S.accounts.filter((a) => !pinned.includes(a.code)).map(ledger),
     ...S.parties.map((p) => [p.name, "party:" + p.id, "user"]),
     ...S.items.map((p) => [
       p.sku + " · " + p.name,

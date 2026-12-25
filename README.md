@@ -4,6 +4,8 @@ Khata is a Nepal-focused accounting and operations pilot. It uses Django 5.2, SQ
 
 Open **Billing** for POS, credit invoices, price lists, cheque processing, expiry and reorder reports. See the [billing, inventory, payroll and finance guide](docs/trading.md) and [historical import instructions](docs/migration.md#historical-vouchers).
 
+Open **Control desk** for FIFO and packs, reservations, production jobs, purchasing requests, employee advances, leave, portal logins, branch comparisons and access controls. Read the [operator guide](docs/control-desk.md) before enabling unattended schedules, tax rules or staff access.
+
 ## Run locally
 
 Use Python 3.12 in the repository root. On Linux or macOS run
@@ -30,7 +32,7 @@ Demo mode uses `demo.sqlite3`, automatically signs visitors into one shared samp
 
 ## Accounting workflows
 
-See the [product comparison and remaining work](docs/product-gap-map.md). The [migration guide](docs/migration.md) covers cutover from spreadsheet exports, ledger mapping, review, balance checks and Tally contact XML. Existing installations need the updated dependencies, migrations through 0014 and matching static files.
+See the [product comparison and remaining work](docs/product-gap-map.md). The [migration guide](docs/migration.md) covers cutover from spreadsheet exports, ledger mapping, review, balance checks and Tally contact XML. Existing installations need the updated dependencies, migrations through 0016 and matching static files.
 
 Open **Books & tax** to select a day book, cash or bank book, ledger, register, stock card, VAT reconciliation, withholding, group balances, cost centres or ratios. See the [accounting review and test plan](docs/accounting-review.md) for comparisons, examples and limitations.
 

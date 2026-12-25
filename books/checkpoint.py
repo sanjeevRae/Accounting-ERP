@@ -13,6 +13,10 @@ from .engine import field, require
 from .models import Company, Draft, Event, Membership
 
 DRAFTS = {
+    "wip_start",
+    "wip_finish",
+    "reserve",
+    "request_goods",
     "loan",
     "funds",
     "tax_payment",
@@ -42,7 +46,18 @@ DRAFTS = {
     "disposal",
     "fulfill",
 }
-PRIVATE = {"employee", "payroll", "budget", "project", "warehouse", "count", "opening", "schedule"}
+PRIVATE = {
+    "staff_advance",
+    "scrap",
+    "employee",
+    "payroll",
+    "budget",
+    "project",
+    "warehouse",
+    "count",
+    "opening",
+    "schedule",
+}
 
 
 def device_key(m):

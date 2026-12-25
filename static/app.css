@@ -1618,3 +1618,26 @@ button.bsButton {
     align-content: end;
   }
 }
+
+.planning {
+  padding: 20px;
+  align-items: end;
+}
+.planning input[type="checkbox"] {
+  width: auto;
+  margin-right: 0.6rem;
+}
+.portal {
+  max-width: 1000px;
+  margin: 4vh auto;
+  padding: 1rem;
+}
+.compact .sheet td,
+.compact .sheet th {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: 12px;
+}
+.compact .sheet .bar {
+  padding-block: 8px;
+}

@@ -11,7 +11,7 @@ services:
       - ledger:/var/lib/postgresql/data
       - ./deploy/init.sql:/docker-entrypoint-initdb.d/01-khata.sql:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres","-h","127.0.0.1"]
+      test: ["CMD-SHELL", "PGPASSWORD=$$DB_PASSWORD psql -qAt -h 127.0.0.1 -U khata -d khata -c 'SELECT 1'"]
       interval: 5s
       timeout: 4s
       retries: 16
@@ -25,6 +25,7 @@ services:
       KHATA_PRODUCTION: "1"
       KHATA_POSTGRES: "1"
       KHATA_TRUST_PROXY: "1"
+      KHATA_IDLE_MINUTES: ${KHATA_IDLE_MINUTES:-30}
       KHATA_REQUIRE_MFA: ${KHATA_REQUIRE_MFA:-0}
       KHATA_HSTS_SUBDOMAINS: ${KHATA_HSTS_SUBDOMAINS:-0}
       KHATA_HSTS_PRELOAD: ${KHATA_HSTS_PRELOAD:-0}

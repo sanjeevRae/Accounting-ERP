@@ -175,7 +175,7 @@ function billingView() {
         ["Cheque", "Bill", "Bank", "Due", "NPR", "Status", ""],
         S.cheques.map((c) => [
           "",
-          esc(c.number),
+          button(esc(c.number), "chequePrint:" + c.id, "printer", "link"),
           button(S.d[c.bill_id].number, "doc:" + c.bill_id, "", "link"),
           esc(S.a[c.bank_id].name),
           c.due,
@@ -185,7 +185,10 @@ function billingView() {
             c.status === "Pending" && c.due <= S.today ? "amber" : "",
           ),
           c.settlement_id
-            ? button(S.d[c.settlement_id].number, "doc:" + c.settlement_id)
+            ? button(S.d[c.settlement_id].number, "doc:" + c.settlement_id) +
+              (S.write && c.status === "Deposited"
+                ? button("Bounce", "new:bounce:" + c.id)
+                : "")
             : S.write && c.status === "Pending"
               ? button("Process", "new:cheque_action:" + c.id)
               : "",
@@ -378,7 +381,9 @@ function lotFields(p, purchase, suffix = "") {
       esc(p.sku) + (p.tracking === "serial" ? " · serial / IMEI" : " · batch"),
       "",
       "text",
-      "maxlength=60",
+      p.tracking === "serial"
+        ? 'maxlength=6000 placeholder="S1,S2"'
+        : 'maxlength=6000 placeholder="A or A:2,B:3"',
     ) +
     (purchase
       ? input("manufactured" + suffix, "Manufactured", "", "date", "", true) +
@@ -388,12 +393,29 @@ function lotFields(p, purchase, suffix = "") {
 }
 function trackingInputs(line) {
   const kind = line.closest("form").dataset.type;
-  if (!["purchase", "sale", "pos"].includes(kind)) return;
+  if (!["purchase", "sale", "pos", "quote"].includes(kind)) return;
   line.querySelector(".lotFields")?.remove();
-  const fields = lotFields(
-    S.i[line.querySelector("[name=product]").value],
-    kind === "purchase",
-  );
+  const p = S.i[line.querySelector("[name=product]").value];
+  if (!p) return;
+  const fields =
+    (kind === "quote" ? "" : lotFields(p, kind === "purchase")) +
+    (Object.keys(p.units).length
+      ? optionalSelect(
+          "pack",
+          "Pack",
+          Object.entries(p.units).map(([n, k]) => [n, n + " × " + k]),
+          esc(p.unit),
+        )
+      : "") +
+    (p.buy && kind !== "purchase"
+      ? select(
+          "promotion",
+          "Buy " + p.buy + " get " + p.free + " free",
+          yn,
+          "no",
+          "",
+        )
+      : "");
   if (fields)
     line.insertAdjacentHTML(
       "beforeend",
@@ -488,6 +510,15 @@ async function printBill(id) {
     (layout.heading ? "<h3>" + esc(layout.heading) + "</h3>" : "") +
     "<h2>" +
     esc(kinds[d.kind]) +
+    (d.data.bilingual
+      ? " · " +
+        ({
+          sale: "बिक्री बीजक",
+          quote: "मूल्य प्रस्ताव",
+          pos: "नगद बिक्री",
+          credit: "क्रेडिट नोट",
+        }[d.kind] || "")
+      : "") +
     (d.reversed ? " · REVERSED" : "") +
     "</h2>" +
     entity(d.data.issuer) +
@@ -507,9 +538,7 @@ async function printBill(id) {
           "<section>" +
           pair(esc(l.name), fmt(l.net + l.tax)) +
           (l.lot ? esc(l.lot) + " " + esc(l.expiry) + "<br>" : "") +
-          l.qty / 1000 +
-          " " +
-          esc(l.unit) +
+          billedUnits(l) +
           " × " +
           esc(d.data.currency || "NPR") +
           " " +
@@ -525,9 +554,12 @@ async function printBill(id) {
       )
       .join("") +
     "<hr>" +
-    pair("Net", fmt(d.total - d.tax)) +
-    pair("VAT " + d.data.vat / 100 + "%", fmt(d.tax)) +
-    pair("Total NPR", fmt(d.total)) +
+    pair(d.data.bilingual ? "Net · खुद रकम" : "Net", fmt(d.total - d.tax)) +
+    pair(
+      (d.data.bilingual ? "VAT · मू.अ.कर " : "VAT ") + d.data.vat / 100 + "%",
+      fmt(d.tax),
+    ) +
+    pair(d.data.bilingual ? "Total NPR · जम्मा" : "Total NPR", fmt(d.total)) +
     (d.data.tenders || [])
       .map((t) => pair(esc(t.name), fmt(t.amount)))
       .join("") +

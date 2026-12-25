@@ -606,3 +606,66 @@ class BrowserTests(StaticLiveServerTestCase):
             browser.close()
         self.assertEqual(Document.objects.count(), 1)
         self.assertEqual(Document.objects.get().total, 34875)
+
+    def test_control_desk(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(8000)
+            page.goto(self.live_server_url)
+
+            def click(dest):
+                page.locator(f'[data-go="{dest}"]:visible').first.click()
+
+            def fill(**data):
+                for k, v in data.items():
+                    page.fill(f'form [name="{k}"]', str(v))
+
+            def submit():
+                page.locator("form button.primary").click()
+                page.locator("#modal").wait_for(state="hidden")
+
+            click("auth:register")
+            fill(username="controls", password="Example-Secret-739!", name="Branch")
+            submit()
+            click("controls")
+            for tab in ["Requests", "Planning", "Access", "Staff", "Branches"]:
+                click("tab:" + tab)
+            click("combine")
+            expect(page.locator("#combined")).to_contain_text("Cash runway")
+            click("tab:Policies")
+            click("new:series:")
+            fill(name="Cash", prefix="CS", start=7)
+            submit()
+            expect(page.locator(".sheet")).to_contain_text("CS")
+            page.keyboard.press("Alt+j")
+            page.locator("[name=series]").select_option(index=1)
+            fill(memo="New petty cash")
+            page.once("dialog", lambda dialog: dialog.accept("1000\t100\t\n3000\t\t100"))
+            click("pasteJournal")
+            page.locator("form button.primary").click()
+            expect(page.locator("#modal")).to_contain_text("J-CS-00007")
+            page.get_by_text("Duplicate journal", exact=True).click()
+            expect(page.locator("form .summary")).to_contain_text("100.00")
+            click("close")
+            click("inventory")
+            click("new:product")
+            fill(name="Bag", sku="A1", price=20, units="Case=6", buy=2, free=1)
+            submit()
+            click("billing")
+            page.keyboard.press("F2")
+            page.fill("#scanSku", "A1")
+            page.press("#scanSku", "Enter")
+            page.select_option("[name=pack]", "Case")
+            expect(page.locator("[name=price]")).to_have_value("120.00")
+            page.select_option("[name=promotion]", "yes")
+            click("hold")
+            page.locator("#modal").wait_for(state="hidden")
+            click("drafts")
+            page.locator(".draftrow").filter(has_text="POS").get_by_text("Resume").click()
+            expect(page.locator("[name=pack]")).to_have_value("Case")
+            expect(page.locator("[name=promotion]")).to_have_value("yes")
+            self.assertFalse(errors)
+            browser.close()

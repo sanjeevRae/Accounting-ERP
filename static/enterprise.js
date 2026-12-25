@@ -1,0 +1,1036 @@
+"use strict";
+const controlForms = {
+  reserve: "Reserve stock",
+  release_stock: "Release reservation",
+  wip_start: "Start production job",
+  wip_finish: "Complete production job",
+  scrap: "Write off stock",
+  product_policy: "Item policy",
+  series: "Journal series",
+  tax_policy: "New tax rule",
+  request_goods: "Request goods",
+  decide: "Review request",
+  eligibility: "Fund eligibility",
+  preferences: "Company options",
+  history_undo: "Reverse import",
+  permissions: "Posting access",
+  department_budget: "Payroll budget",
+  staff_advance: "Employee advance or recovery",
+  portal: "Portal access",
+  leave: "Request leave",
+  revoke: "Revoke a session",
+  bounce: "Dishonoured cheque",
+};
+Object.assign(kinds, {
+  scrap: "Stock loss",
+  staff_advance: "Employee advance",
+  wip_start: "Production started",
+  wip_finish: "Production finished",
+});
+Object.assign(glyphs, {
+  scrap: "trash-2",
+  staff_advance: "users",
+  wip_start: "factory",
+  wip_finish: "package",
+});
+const optionalSelect = (key, label, options, blank) =>
+  select(key, label, options, "", blank).replace(" required", "");
+function stockPolicy(p = {}) {
+  return (
+    select(
+      "costing",
+      "Valuation",
+      [
+        ["average", "Moving average"],
+        ["fifo", "FIFO"],
+      ],
+      p.costing || "average",
+      "",
+    ) +
+    input(
+      "variant",
+      "Variant · size / colour",
+      p.variant,
+      "text",
+      "maxlength=80",
+      true,
+    ) +
+    input(
+      "minimum",
+      "Minimum per base unit, before VAT",
+      (p.minimum || 0) / 100,
+      "number",
+      "",
+      true,
+    ) +
+    input(
+      "mrp",
+      "MRP per base unit, with VAT",
+      (p.mrp || 0) / 100,
+      "number",
+      "",
+      true,
+    ) +
+    input("buy", "Promotion · paid units", p.buy || 0, "number", "", true) +
+    input("free", "Free units", p.free || 0, "number", "", true) +
+    '<label class="full">Packs · one per line<textarea name="units" rows="2" maxlength="500" placeholder="Box=12">' +
+    esc(
+      Object.entries(p.units || {})
+        .map(([n, f]) => n + "=" + f)
+        .join("\n"),
+    ) +
+    "</textarea></label>"
+  );
+}
+const billedUnits = (r) =>
+  (r.billed_qty ?? r.qty) / 1000 +
+  " " +
+  esc(r.pack || r.unit) +
+  (r.bonus ? " + " + r.bonus / 1000 + " free" : "");
+function controlForm(kind, id) {
+  const note = (m) => '<p class="full">' + esc(m) + "</p>",
+    key = hidden("id", id),
+    opts = (a) => a.map((x) => [x, x]);
+  let body = "",
+    submit = "Save";
+  switch (kind) {
+    case "product_policy":
+      body =
+        hidden("product", id) +
+        note(S.i[id].sku + " · " + S.i[id].name) +
+        stockPolicy(S.i[id]);
+      break;
+    case "reserve":
+      body =
+        itemField() +
+        warehouseField() +
+        select(
+          "party",
+          "Customer",
+          S.parties
+            .filter((p) => p.kind === "customer")
+            .map((p) => [p.id, p.name]),
+        ) +
+        qtyField() +
+        input("until", "Reserve through", S.today, "date");
+      break;
+    case "release_stock":
+      body = key + note("Release reserved stock #" + id + " for sale?");
+      submit = "Release";
+      break;
+    case "scrap":
+      body =
+        todayField() +
+        itemField() +
+        warehouseField() +
+        qtyField() +
+        input("lot", "Batch or serials", "", "text", "", true) +
+        select("reason", "Reason", opts(["Expired", "Damaged", "Scrap"])) +
+        memoField(false);
+      submit = "Write off";
+      break;
+    case "wip_start":
+      body =
+        todayField() +
+        warehouseField() +
+        itemField("output", "Finished item") +
+        qtyField("outputQty", "Expected output") +
+        input("memo", "Job name", "", "text", "maxlength=120") +
+        '<div class="full"><h3>Issue materials</h3><div id="lines"></div>' +
+        button("Add material", "add", "plus", "link") +
+        "</div>";
+      submit = "Start production";
+      break;
+    case "wip_finish":
+      body =
+        hidden("job", id) +
+        todayField() +
+        warehouseField() +
+        input("overhead", "Booked overhead to absorb", 0, "number") +
+        select(
+          "overhead_account",
+          "Expense account",
+          accounts("Expense"),
+          "5900",
+          "",
+        ) +
+        memoField(true);
+      submit = "Receive finished goods";
+      break;
+    case "series":
+      body =
+        input("name", "Voucher type") +
+        input(
+          "prefix",
+          "Prefix",
+          "",
+          "text",
+          'maxlength=8 pattern="[A-Za-z0-9]+"',
+        ) +
+        input("start", "First number", 1, "number");
+      break;
+    case "tax_policy":
+      body =
+        input("name", "Category name") +
+        input("effective", "Effective from", S.today, "date") +
+        select("category", "Method", opts(["Salary", "Withholding"])) +
+        note(
+          "Salary uses gross × 12 less annual deductions. Enter increasing annual NPR upper bounds and percentages, one band per line. Finish with *,rate. For flat withholding use only *,rate. Confirm rates with your accountant.",
+        ) +
+        '<label class="full">Upper bound,rate (%)<textarea required name="bands" rows="6" placeholder="100000,1&#10;*,10"></textarea></label>';
+      break;
+    case "staff_advance":
+      body =
+        todayField() +
+        cashField() +
+        select(
+          "employee",
+          "Employee",
+          S.staff.map((e) => [e.id, e.name]),
+        ) +
+        select("purpose", "Type", opts(["Advance", "Loan", "Recovery"])) +
+        amountField() +
+        memoField(false);
+      submit = "Post";
+      break;
+    case "department_budget":
+      body =
+        input("department", "Department") +
+        input("year", "AD year", S.today.slice(0, 4), "number") +
+        amountField();
+      break;
+    case "request_goods":
+      body = itemField("product", "Item", true) + qtyField() + memoField(false);
+      submit = "Submit for review";
+      break;
+    case "decide": {
+      const r = S.approvals.find((x) => x.id == id);
+      body =
+        key +
+        note(r.details.name + " · " + r.details.memo + " · " + r.decision) +
+        select("status", "Decision", opts(["Approved", "Rejected"])) +
+        memoField(false);
+      break;
+    }
+    case "history_undo":
+      body =
+        key +
+        note(
+          "Reverse all vouchers in history batch #" +
+            id +
+            " in reverse order. This posts new vouchers and preserves the source IDs. This cannot be undone.",
+        ) +
+        todayField() +
+        memoField(false);
+      submit = "Reverse batch";
+      break;
+    case "eligibility": {
+      const policies = S.preferences.funds?.[id] || {};
+      body =
+        hidden("employee", id) +
+        note(
+          S.staff.find((e) => e.id == id).name +
+            " · Applies to new payroll vouchers for this employee.",
+        ) +
+        ["SSF", "PF", "CIT"]
+          .map((k) =>
+            select(
+              k,
+              k,
+              opts(["Optional", "Required", "Excluded"]),
+              policies[k] || "Optional",
+              "",
+            ),
+          )
+          .join("");
+      break;
+    }
+    case "preferences":
+      body =
+        select(
+          "bilingual",
+          "English and Nepali bill headings",
+          yn,
+          S.preferences.bilingual ? "yes" : "no",
+          "",
+        ) +
+        select(
+          "two",
+          "Two reviews for new requisitions",
+          yn,
+          S.preferences.two ? "yes" : "no",
+          "",
+        ) +
+        note(
+          "Two reviews require three different people including a final owner.",
+        );
+      break;
+    case "permissions":
+      body =
+        select(
+          "username",
+          "Accountant",
+          S.members
+            .filter((m) => m.role === "Accountant")
+            .map((m) => [m.user__username, m.user__username]),
+        ) +
+        input("department", "Department", "", "text", "maxlength=80", true) +
+        select("requests_only", "Posting", [
+          ["yes", "Requisitions only"],
+          ["no", "Standard accountant"],
+        ]) +
+        note(
+          "This changes write access. The account retains existing book visibility.",
+        );
+      break;
+    case "portal":
+      body =
+        input("username", "Dedicated login") +
+        select("profile", "Profile", [
+          ["remove", "Revoke access"],
+          ...S.staff.map((e) => ["employee-" + e.id, "Staff · " + e.name]),
+          ...S.parties.map((p) => ["party-" + p.id, p.kind + " · " + p.name]),
+        ]) +
+        input("allowance", "Staff leave days per AD year", 0, "number") +
+        note(
+          "Use an existing login without company memberships. Confirm the username and profile before saving.",
+        );
+      break;
+    case "leave":
+      body =
+        hidden("cid", id) +
+        input("start", "First day", S.today, "date") +
+        input("end", "Last day", S.today, "date") +
+        memoField(false);
+      break;
+    case "revoke":
+      body = key + note("End this login on its next request?");
+      submit = "Revoke";
+      break;
+    case "bounce":
+      body =
+        key +
+        hidden("status", "Bounced") +
+        note(
+          "Reverse the deposited settlement and reopen the bill? Unmatch any reconciled bank entry first.",
+        );
+      submit = "Reverse settlement";
+      break;
+  }
+  financeDialog(kind, body, submit, kind === "wip_start");
+  if (kind === "wip_start") addMaterial(kind);
+  if (kind === "bounce")
+    modal.querySelector("form").dataset.type = "cheque_action";
+}
+function portalView() {
+  $("#app").innerHTML =
+    '<section class="portal">' +
+    heading("My statements", esc(S.username), button("Sign out", "logout")) +
+    S.portals
+      .map(
+        (p) =>
+          '<article class="sheet"><div class="bar"><b>' +
+          esc(p.company) +
+          " · " +
+          esc(p.name) +
+          "</b></div>" +
+          (p.requests
+            ? '<div class="bar">' +
+              p.leave +
+              " leave days available" +
+              button("Request leave", "new:leave:" + p.cid) +
+              "</div>" +
+              table(
+                ["From", "Through", "Status", "Decision"],
+                p.requests.map((x) => [
+                  "",
+                  x.details.start,
+                  x.details.end,
+                  badge(x.status),
+                  esc(x.decision),
+                ]),
+              )
+            : "") +
+          table(
+            ["Date", "Voucher", "Type", "Gross NPR", "VAT", "Due"],
+            p.docs.map((d) => [
+              "",
+              d.day,
+              d.number,
+              esc(kinds[d.kind]),
+              money(d.total),
+              money(d.tax),
+              d.due || "—",
+            ]),
+          ) +
+          "</article>",
+      )
+      .join("") +
+    "</section>";
+  icons();
+}
+const ctl = (kind, id = "") =>
+  button(controlForms[kind], "new:" + kind + ":" + id, "plus");
+function controlsView() {
+  const owner = ownerOnly(),
+    tabs = [
+      "Stock",
+      "Requests",
+      "Branches",
+      "Planning",
+      "Access",
+      ...(owner ? ["Staff", "Policies"] : []),
+    ];
+  if (!tabs.includes(tab)) tab = tabs[0];
+  let actions = "",
+    body = "",
+    caption = "";
+  const title = (s) => '<div class="bar"><b>' + s + "</b></div>";
+  if (tab === "Stock") {
+    caption =
+      "Base quantities by item. Reservations expire at the end of the selected day.";
+    if (S.write)
+      actions = ctl("reserve") + ctl("wip_start") + (owner ? ctl("scrap") : "");
+    body =
+      title("Reserved stock") +
+      table(
+        ["No.", "Customer", "SKU", "Warehouse", "Qty", "Through", ""],
+        S.holds.map((r) => [
+          "",
+          r.id,
+          esc(S.p[r.party_id].name),
+          esc(S.i[r.product_id].sku),
+          esc(S.warehousesById[r.warehouse_id]),
+          r.quantity / 1000,
+          r.until,
+          S.write ? ctl("release_stock", r.id) : "",
+        ]),
+      ) +
+      title("Production jobs") +
+      table(
+        ["Job", "Output", "Qty", "WIP cost", "Status"],
+        S.jobs.map((j) => [
+          "",
+          button(esc(j.name), "doc:" + j.start_id, "", "link"),
+          esc(S.i[j.output_id].name),
+          j.quantity / 1000,
+          money(S.d[j.start_id].total),
+          j.finish_id
+            ? button("Completed", "doc:" + j.finish_id)
+            : S.write
+              ? ctl("wip_finish", j.id)
+              : "Open",
+        ]),
+      ) +
+      title("Valuation and selling rules") +
+      table(
+        ["SKU", "Variant", "Costing", "Packs", "Minimum", "MRP", "Offer", ""],
+        S.items.map((p) => [
+          "",
+          button(esc(p.sku), "product:" + p.id, "", "link"),
+          esc(p.variant),
+          esc(p.costing),
+          esc(Object.keys(p.units).join(", ")),
+          money(p.minimum),
+          money(p.mrp),
+          p.buy ? p.buy + " + " + p.free : "—",
+          owner ? ctl("product_policy", p.id) : "",
+        ]),
+      );
+  } else if (tab === "Requests") {
+    caption =
+      "Purchase requests and leave decisions. Approved requests do not post to the ledger.";
+    actions =
+      (S.write || S.access.requests_only) && !(owner && S.preferences.two)
+        ? ctl("request_goods")
+        : "";
+    body = table(
+      [
+        "Request",
+        "By",
+        "Department",
+        "Item / employee",
+        "Qty or dates",
+        "Reason",
+        "Status",
+        "Review history",
+        "",
+      ],
+      S.approvals.map((r) => [
+        "",
+        r.kind + " #" + r.id,
+        esc(r.author__username),
+        esc(r.details.department),
+        esc(r.details.name),
+        r.details.qty
+          ? r.details.qty / 1000
+          : r.details.start + " – " + r.details.end,
+        esc(r.details.memo),
+        badge(r.status),
+        esc(r.decision),
+        S.write &&
+        ["Pending", "Reviewed"].includes(r.status) &&
+        r.author__username !== S.username &&
+        r.reviewer__username !== S.username &&
+        (r.status === "Pending" && r.details.two
+          ? !owner
+          : owner || r.details.by_owner)
+          ? ctl("decide", r.id)
+          : "",
+      ]),
+    );
+  } else if (tab === "Branches") {
+    caption =
+      "Combine branch companies with matching charts in NPR. Review intercompany eliminations separately.";
+    body =
+      '<div class="fields planning">' +
+      input("start", "From", rangeFrom, "date") +
+      input("end", "Through", rangeTo, "date") +
+      S.companies
+        .map(
+          (c) =>
+            '<label><input type="checkbox" data-branch="' +
+            c.id +
+            '" checked>' +
+            esc(c.name) +
+            "</label>",
+        )
+        .join("") +
+      button("Compare periods", "combine", "chart-column", "primary") +
+      '</div><div id="combined"></div>';
+  } else if (tab === "Planning") {
+    caption =
+      "Estimates for review. No automatic journal or collection notice.";
+    body = planning();
+  } else if (tab === "Access") {
+    caption = "Active sessions and the ten most recent sign-in attempts.";
+    actions = owner ? ctl("permissions") + ctl("portal") : "";
+    body =
+      table(
+        ["Browser", "Address", "Last active", ""],
+        S.devices.map((d) => [
+          "",
+          esc(d.agent),
+          esc(d.ip),
+          esc(new Date(d.seen).toLocaleString()),
+          d.current ? badge("This device") : ctl("revoke", d.id),
+        ]),
+      ) +
+      table(
+        ["Sign-in", "Address", "Result"],
+        S.attempts.map((d) => [
+          "",
+          esc(new Date(d.created).toLocaleString()),
+          esc(d.ip),
+          badge(d.success ? "Success" : "Failed", d.success ? "" : "amber"),
+        ]),
+      );
+    if (owner)
+      body +=
+        title("Portal users") +
+        table(
+          ["Login", "Profile", "Leave"],
+          S.links.map((p) => [
+            "",
+            esc(p.user__username),
+            esc(
+              p.employee_id
+                ? S.staff.find((e) => e.id === p.employee_id)?.name
+                : S.p[p.party_id]?.name,
+            ),
+            p.allowance,
+          ]),
+        ) +
+        title("Company access") +
+        table(
+          ["Login", "Role", "Department", "Write restriction"],
+          S.members.map((m) => [
+            "",
+            esc(m.user__username),
+            m.role,
+            esc(m.access.department),
+            m.access.requests_only ? "Requests only" : "—",
+          ]),
+        );
+  } else if (tab === "Staff") {
+    caption = "Employee principal balances and gross payroll by calendar year.";
+    actions = ctl("staff_advance") + ctl("department_budget");
+    const actual = {},
+      balances = {};
+    for (const d of S.docs)
+      if (!d.reversed && d.data.employee) {
+        const id = d.data.employee;
+        if (d.kind === "staff_advance")
+          balances[id] = (balances[id] || 0) + d.data.principal;
+        if (d.kind === "payroll") {
+          const dep = S.staff.find((e) => e.id === id)?.department,
+            key = JSON.stringify([d.day.slice(0, 4), dep]);
+          actual[key] = (actual[key] || 0) + d.total;
+        }
+      }
+    body =
+      table(
+        ["Employee", "Department", "Outstanding", ""],
+        S.staff.map((e) => [
+          "",
+          esc(e.name),
+          esc(e.department),
+          money(balances[e.id] || 0),
+          ctl("eligibility", e.id),
+        ]),
+      ) +
+      title("Department payroll budgets") +
+      table(
+        ["Year", "Department", "Budget", "Gross pay", "Remaining"],
+        Object.entries(S.preferences.budgets || {}).flatMap(([y, rows]) =>
+          Object.entries(rows).map(([dep, n]) => {
+            const v = actual[JSON.stringify([y, dep])] || 0;
+            return ["", esc(y), esc(dep), money(n), money(v), money(n - v)];
+          }),
+        ),
+      ) +
+      documents(S.docs.filter((d) => d.kind === "staff_advance"));
+  } else {
+    caption = "Configure the next journal number and dated tax rules.";
+    actions = ctl("series") + ctl("tax_policy") + ctl("preferences");
+    body =
+      table(
+        ["Journal type", "Prefix", "Next number"],
+        S.series.map((s) => ["", esc(s.name), esc(s.prefix), s.next_number]),
+      ) +
+      table(
+        ["Rule", "Method", "Effective", "Upper bound → rate"],
+        S.policies.map((p) => [
+          "",
+          esc(p.name),
+          esc(p.rules.category),
+          p.effective,
+          p.rules.bands
+            .map(
+              ([n, r]) => (n === null ? "∞" : fmt(n)) + " → " + r / 100 + "%",
+            )
+            .join(" · "),
+        ]),
+      );
+  }
+  if (tab === "Policies" && S.batches.length)
+    body +=
+      title("Voucher history imports") +
+      table(
+        ["Batch", "Digest", "Vouchers", ""],
+        S.batches.map((b) => [
+          "",
+          b.id,
+          esc(b.digest),
+          b.count,
+          ctl("history_undo", b.id),
+        ]),
+      );
+  return (
+    heading(
+      "Control desk",
+      "Stock, approvals and company policies",
+      '<a class="button" href="/api/v1/companies/' +
+        S.company.id +
+        '/vouchers/?format=xlsx">Excel register</a>' +
+        button("Compact", "compact", "list"),
+    ) +
+    '<article class="sheet"><div class="tools"><div class="tabs">' +
+    tabs
+      .map((t) => button(t, "tab:" + t, "", t === tab ? "selected" : ""))
+      .join("") +
+    "</div>" +
+    button("CSV", "csv", "download", "bare") +
+    '</div><div class="bar financeIntro"><span>' +
+    caption +
+    '</span><div class="actions">' +
+    actions +
+    "</div></div>" +
+    body +
+    "</article>"
+  );
+}
+
+function planning() {
+  const currencies = [
+    ...new Set(
+      S.open.map((d) => d.data.currency).filter((x) => x && x !== "NPR"),
+    ),
+  ];
+  return (
+    '<div class="fields planning">' +
+    input("interest", "Overdue interest % p.a.", 0, "number") +
+    input("provision", "Overdue provision %", 0, "number", "max=100") +
+    input("commission", "Net sales commission %", 0, "number", "max=100") +
+    currencies
+      .map((c) =>
+        input(
+          "fx" + c,
+          "NPR per " + esc(c),
+          "",
+          "text",
+          'inputmode="decimal"',
+          true,
+        ),
+      )
+      .join("") +
+    button("Calculate", "estimates", "calculator", "primary") +
+    '</div><div id="estimates"></div>'
+  );
+}
+function estimates() {
+  const get = (k) => Number($(".planning [name=" + k + "]")?.value || 0);
+  const interest = get("interest"),
+    provision = get("provision"),
+    commission = get("commission");
+  if (![interest, provision, commission].every((v) => v >= 0 && v <= 100))
+    return toast("Use percentages from 0 to 100.");
+  const rows = S.open.map((d) => {
+    const days = d.due
+        ? Math.max(0, (date(S.today) - date(d.due)) / 86400000)
+        : 0,
+      sale = d.kind === "sale",
+      rate = get("fx" + d.data.currency);
+    const delta =
+      rate > 0 && d.data.rate
+        ? Math.round(d.balance * ((rate * 1e6) / d.data.rate - 1)) *
+          (sale ? 1 : -1)
+        : null;
+    return [
+      "doc:" + d.id,
+      d.number,
+      esc(partyName(d)),
+      money(d.balance),
+      days,
+      money(Math.round((d.balance * days * interest) / 36500)),
+      money(sale && days ? Math.round((d.balance * provision) / 100) : 0),
+      delta === null ? "—" : money(delta),
+    ];
+  });
+  const totals = new Map();
+  for (const d of S.docs)
+    if (
+      !d.reversed &&
+      ["sale", "pos", "credit"].includes(d.kind) &&
+      d.day >= S.fy
+    ) {
+      const author =
+        d.kind === "credit" ? S.d[d.data.against]?.author : d.author;
+      totals.set(
+        author,
+        (totals.get(author) || 0) +
+          (d.total - d.tax) * (d.kind === "credit" ? -1 : 1),
+      );
+    }
+  $("#estimates").innerHTML =
+    '<div class="bar">Open bills today · simple interest on ACT/365 · FX gain positive</div>' +
+    table(
+      [
+        "Voucher",
+        "Party",
+        "Open NPR",
+        "Late days",
+        "Interest",
+        "Bad debt reserve",
+        "FX change",
+      ],
+      rows,
+    ) +
+    '<div class="bar">Commission by original bill author · fiscal year to date</div>' +
+    table(
+      ["By", "Net sales", "Commission"],
+      [...totals].map(([u, n]) => [
+        "",
+        esc(u),
+        money(n),
+        money(Math.round((n * commission) / 100)),
+      ]),
+    );
+}
+async function compareBranches() {
+  const start = $(".planning [name=start]").value,
+    end = $(".planning [name=end]").value;
+  const container = $("#combined");
+  const data = await api({
+    action: "combined",
+    start,
+    end,
+    branches: $$("[data-branch]:checked").map((x) => Number(x.dataset.branch)),
+  });
+  if (!container.isConnected) return;
+  const total = (kind, k) =>
+    sum(
+      data.rows.filter((r) => r.kind === kind),
+      (r) => r[k],
+    );
+  const income = -total("Income", "current"),
+    prior = -total("Income", "prior"),
+    expense = total("Expense", "current");
+  const cogs = data.rows.find((r) => r.code === "5000")?.current || 0;
+  const liquid = data.rows.filter((r) => r.book),
+    cash = sum(liquid, (r) => r.closing),
+    change = sum(liquid, (r) => r.current);
+  const days = 1 + (date(end) - date(start)) / 86400000;
+  const metric = (name, value) => ["", name, value];
+  container.innerHTML =
+    '<div class="bar">' +
+    esc(data.branches.join(" + ")) +
+    " · " +
+    esc(start) +
+    " – " +
+    esc(end) +
+    " · previous period starts " +
+    esc(data.previous) +
+    "</div>" +
+    table(
+      ["Operating results", "NPR"],
+      [
+        metric("Income", money(income)),
+        metric(
+          "Cash runway at period net outflow",
+          change < 0
+            ? Math.max(0, (cash * days) / -change).toFixed(1) + " days"
+            : "No net outflow",
+        ),
+        metric("Net result", money(income - expense)),
+        metric(
+          "Income growth",
+          prior > 0 ? ((income / prior - 1) * 100).toFixed(2) + "%" : "—",
+        ),
+        metric(
+          "Break-even income · only COGS variable",
+          income > cogs
+            ? money(Math.round(((expense - cogs) * income) / (income - cogs)))
+            : "—",
+        ),
+        metric("Closing assets", money(total("Asset", "closing"))),
+        metric("Closing liabilities", money(-total("Liability", "closing"))),
+        metric(
+          "Equity including open results",
+          money(total("Asset", "closing") + total("Liability", "closing")),
+        ),
+      ],
+    ) +
+    '<div class="bar">Signed ledger amounts · credits negative · period columns exclude year-end transfers</div>' +
+    table(
+      ["Code", "Account", "Class", "Previous", "Period", "Closing"],
+      data.rows.map((r) => [
+        "",
+        esc(r.code),
+        esc(r.name),
+        esc(r.kind),
+        money(r.prior),
+        money(r.current),
+        money(r.closing),
+      ]),
+    );
+}
+function documentTools(d) {
+  let out = "";
+  if (["sale", "purchase", "pos"].includes(d.kind) && d.party && !d.reversed) {
+    const email = S.p[d.party].contact;
+    if (/^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$/.test(email)) {
+      const subject =
+        (d.kind === "sale" && d.balance && d.due < S.today
+          ? "Payment reminder · "
+          : "") +
+        d.number +
+        " · " +
+        d.data.issuer[0];
+      const body = [
+        d.data.issuer[0],
+        d.number + " · " + d.day,
+        ...(d.data.lines || []).map(
+          (l) => l.name + " · NPR " + fmt(l.net + l.tax),
+        ),
+        "VAT NPR " + fmt(d.tax),
+        "Total NPR " + fmt(d.total),
+        ...(d.kind === "pos"
+          ? []
+          : ["Balance NPR " + fmt(d.balance), "Due " + d.due]),
+      ].join("\n");
+      out +=
+        '<a href="mailto:' +
+        encodeURIComponent(email) +
+        "?subject=" +
+        encodeURIComponent(subject) +
+        "&amp;body=" +
+        encodeURIComponent(body) +
+        '">Draft email</a> ';
+    }
+  }
+  if (d.data.reason) out += "<p>" + esc(d.data.reason) + "</p>";
+  if (d.data.policy_name)
+    out += "<p>Tax rule · " + esc(d.data.policy_name) + "</p>";
+  if (d.data.series) out += "<p>" + esc(d.data.series) + "</p>";
+  if (d.data.landed)
+    out += "<p>Additional inventory cost · NPR " + fmt(d.data.landed) + "</p>";
+  if (
+    d.data.lines &&
+    !d.reversed &&
+    ["sale", "pos", "purchase"].includes(d.kind) &&
+    d.moves.length
+  )
+    out += button(
+      d.kind === "purchase" ? "Goods receipt note" : "Delivery challan",
+      "dispatch:" + d.id,
+      "truck",
+    );
+  if (
+    S.write &&
+    d.kind === "journal" &&
+    !d.data.schedule &&
+    !d.data.migration &&
+    !d.data.source_id
+  )
+    out += button("Duplicate journal", "duplicate:" + d.id, "copy");
+  return out;
+}
+function journalRows(entries) {
+  if (
+    entries.length < 2 ||
+    entries.length > 100 ||
+    entries.some(
+      ([k, d, c]) =>
+        !accounts().some(([code]) => k === code) ||
+        [d, c].some((v) => v && !/^\d+(\.\d{1,2})?$/.test(v)),
+    )
+  )
+    return toast(
+      "Use 2–100 rows of ledger code, debit and credit, with plain NPR numbers.",
+    );
+  $("#lines").replaceChildren();
+  for (const [account, debit, credit] of entries) {
+    addLine();
+    const l = $("#lines").lastElementChild;
+    for (const [k, v] of Object.entries({ account, debit, credit }))
+      l.querySelector("[name=" + k + "]").value = v || "";
+  }
+  calculate();
+  checkpoints.capture();
+}
+function controlAction(key, arg) {
+  switch (key) {
+    case "pinLedger":
+      pinned = pinned.includes(account)
+        ? pinned.filter((k) => k !== account)
+        : [account, ...pinned].slice(0, 10);
+      render();
+      break;
+    case "compact":
+      document.body.classList.toggle("compact");
+      checkpoints.savePlace();
+      break;
+    case "estimates":
+      estimates();
+      break;
+    case "combine":
+      compareBranches().catch((e) => toast(e.message));
+      break;
+    case "chequePrint": {
+      const c = S.cheques.find((c) => c.id == arg),
+        d = S.d[c.bill_id];
+      show(
+        "Cheque advice · " + esc(c.number),
+        "<h2>" +
+          esc(S.company.name) +
+          "</h2><p>" +
+          esc(S.a[c.bank_id].name) +
+          " · " +
+          c.due +
+          "</p><p>" +
+          esc(partyName(d)) +
+          " · " +
+          d.number +
+          "</p><h2>NPR " +
+          fmt(c.amount) +
+          "</h2><p>" +
+          esc(c.status) +
+          "</p><footer>" +
+          button("Print", "print", "printer") +
+          "</footer>",
+      );
+      break;
+    }
+    case "dispatch": {
+      const d = S.d[arg];
+      show(
+        (d.kind === "purchase" ? "Goods receipt note" : "Delivery challan") +
+          " · " +
+          d.number,
+        "<h2>" +
+          esc(d.data.issuer[0]) +
+          "</h2><p>" +
+          esc(partyName(d)) +
+          " · " +
+          d.day +
+          " · " +
+          esc(d.data.warehouse) +
+          "</p>" +
+          table(
+            ["Item", "Batch / serial", "Base units"],
+            d.data.lines
+              .filter((l) => d.moves.some((m) => m.product === l.product))
+              .map((l) => [
+                "",
+                esc(l.name),
+                esc(l.lot),
+                l.qty / 1000 + " " + esc(l.unit),
+              ]),
+          ) +
+          "<p>Released by ____________________ &nbsp; Received by ____________________</p><footer>" +
+          button("Print", "print", "printer") +
+          "</footer>",
+        true,
+      );
+      break;
+    }
+    case "pasteJournal": {
+      const text = prompt(
+        "Paste rows from a spreadsheet without headers. Use columns for ledger code, debit and credit.",
+      );
+      if (text)
+        journalRows(
+          text
+            .split(/\r?\n/)
+            .filter((l) => l.trim())
+            .map((l) => l.split(/[\t,]/).map((s) => s.trim())),
+        );
+      break;
+    }
+    case "duplicate": {
+      const d = S.d[arg];
+      checkpoints.open("journal");
+      modal.querySelector("[name=memo]").value = d.memo;
+      journalRows(
+        d.entries.map((e) => [
+          S.a[e.account].code,
+          e.amount > 0 ? (e.amount / 100).toFixed(2) : "",
+          e.amount < 0 ? (-e.amount / 100).toFixed(2) : "",
+        ]),
+      );
+      break;
+    }
+    default:
+      return false;
+  }
+  return true;
+}
+document.addEventListener("keydown", (e) => {
+  if (
+    !S.company ||
+    !S.write ||
+    modal.open ||
+    !e.altKey ||
+    e.ctrlKey ||
+    e.metaKey
+  )
+    return;
+  const kind = { j: "journal", s: "sale", p: "purchase", r: "receipt" }[
+    e.key.toLowerCase()
+  ];
+  if (kind && !(kind === "purchase" && S.require_po)) {
+    e.preventDefault();
+    checkpoints.open(kind);
+  }
+});

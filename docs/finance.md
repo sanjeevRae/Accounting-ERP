@@ -44,7 +44,7 @@ Each installment represents a full month, even for a short first period. The mon
 
 Use **Accounting → Add account** to create a prepaid asset or deferred revenue liability if needed. Record the original payment or receipt separately. For example, debit a prepaid asset and credit bank for NPR 12,000 of prepaid rent. Under **Schedules**, set 12 months, total 12,000, debit rent and credit the prepaid asset. For deferred income, debit the deferral liability and credit income as it is earned.
 
-An owner posts each due installment manually. Dates follow the first AD posting date, capped to the last available day in shorter months. Rounding differences are distributed across installments. Stop ends all future postings. Correct the latest installment on its original date before stopping or locking its period.
+By default an owner posts each due installment manually. The optional [maintenance timer](vps.md#control-desk-deployment) processes schedules explicitly marked Auto. Reversing an installment restores manual mode. Dates follow the first AD posting date, capped to the last available day in shorter months. Rounding differences are distributed across installments. Stop ends all future postings. Correct the latest installment on its original date before stopping or locking its period.
 
 ## Bank deposits and cash planning
 

@@ -56,7 +56,9 @@ def issue(c, pk, qty, day, warehouse):
     p = fetch(Product, c, pk)
     units, value = stock(p, day, warehouse)
     require(p.stock and 0 < qty <= units, f"Check available stock for {p.sku} at {warehouse}.")
-    cost = rounded(value * qty, units)
+    from .inventory import issue_cost
+
+    cost = issue_cost(p, warehouse, units, value, qty)
     require(cost > 0, "Increase the quantity to reach a cost of at least one paisa.")
     return p, cost
 
@@ -149,7 +151,9 @@ def extra_voucher(c, kind, data, day, warehouse, cash):
         if delta > 0:
             cost = rounded(amount(data.get("price")) * delta, 1000)
         else:
-            cost = -rounded(value * (-delta), units)
+            from .inventory import issue_cost
+
+            cost = -issue_cost(p, warehouse, units, value, -delta)
         offset = "3300" if data.get("opening") == "yes" else "5800"
         require(
             offset != "3300" or not p.movement_set.filter(warehouse=warehouse).exists(),
@@ -237,6 +241,9 @@ def return_item(c, kind, data, day, cash):
         pricing=origin.data.get("pricing", "exclusive"),
         lines=[{**row, "qty": q, "net": net, "tax": vat, "discount": share(row["discount"])}],
     )
+    for key in ("billed_qty", "bonus", "landed"):
+        if key in row:
+            v.info["lines"][0][key] = share(row[key])
     if origin.data.get("project"):
         v.info["project"] = origin.data["project"]
     if applied:
@@ -246,15 +253,15 @@ def return_item(c, kind, data, day, cash):
     else:
         v.entries = [("1100", -applied), (cash, -refund), ("4000", net), ("2100", vat)]
     if p.stock:
-        movement = origin.moves.get(product=p)
-        location = movement.warehouse
+        movements = list(origin.moves.filter(product=p))
+        location = movements[0].warehouse
         stock(p, day, location)
         if purchase:
             _, cost = issue(c, p.id, q, day, location)
             v.moves = [(p, -q, -cost, location)]
             v.entries.extend([("1200", -cost), ("5800", cost - net)])
         else:
-            cost = share(-movement.value)
+            cost = share(-sum(m.value for m in movements))
             v.moves = [(p, q, cost, location)]
             v.entries.extend([("1200", cost), ("5000", -cost)])
     elif purchase:

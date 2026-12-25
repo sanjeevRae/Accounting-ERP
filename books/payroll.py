@@ -18,6 +18,13 @@ def payroll_entries(c, accounts, data, info, cash, gross, tds):
         worker = amount(data.get(fund + "_employee"))
         company = amount(data.get(fund + "_employer"))
         require(worker <= 10000 and company <= 10000, "Contribution rate cannot exceed 100%.")
+        rule = c.preferences.get("funds", {}).get(str(info.get("employee")), {}).get(fund)
+        if rule == "Required":
+            require(worker or company, f"Enter {fund} contributions for this employee.")
+        if rule == "Excluded":
+            require(
+                not worker and not company, f"Employee excluded from {fund}. Clear those rates."
+            )
         if not (worker or company):
             continue
         deduction = rounded(base * worker, 10000)

@@ -90,3 +90,9 @@ SESSION_COOKIE_AGE = 28800
 CSRF_COOKIE_HTTPONLY = True
 DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 SECURE_REFERRER_POLICY = "same-origin"
+
+IDLE_MINUTES = int(os.environ.get("KHATA_IDLE_MINUTES", "30"))
+
+CLAMD_SOCKET = os.getenv("KHATA_CLAMD_SOCKET", "")
+if not 1 <= IDLE_MINUTES <= 480:
+    raise RuntimeError("Choose KHATA_IDLE_MINUTES between 1 and 480.")

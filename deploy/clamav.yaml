@@ -1,0 +1,6 @@
+services:
+  web:
+    environment:
+      KHATA_CLAMD_SOCKET: /run/clamav/clamd.ctl
+    volumes:
+      - /run/clamav:/run/clamav:ro

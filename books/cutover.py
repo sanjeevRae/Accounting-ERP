@@ -373,6 +373,7 @@ class Plan:
 
 
 def preview(membership, data):
+    require(not membership.access.get("requests_only"), "Import unavailable.")
     require(not settings.DEMO and membership.role in ("Owner", "Accountant"), "Import unavailable.")
     plan = Plan(membership.company, membership.user, data)
     approve = data.get("action") == "import_approve"
@@ -415,7 +416,10 @@ def commit(company, user, data):
         reviewer = (
             company.membership_set.filter(pk=pk, role="Accountant").exclude(user=user).first()
         )
-        require(reviewer, "Ask a separate accountant to review these files.")
+        require(
+            reviewer and not reviewer.access.get("requests_only"),
+            "Ask a separate accountant to review these files.",
+        )
     plan.save()
     receipt = dict(
         source=plan.source,

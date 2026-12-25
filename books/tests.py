@@ -12,6 +12,328 @@ from .models import Document, Entry, Event, Membership, Movement
 
 
 class PostingTests(TestCase):
+    def test_packs_fifo_freight_promotion_and_holds(self):
+        self.do(
+            "product_policy",
+            product=self.item,
+            costing="fifo",
+            units="Box=2",
+            minimum=70,
+            mrp=120,
+            buy=2,
+            free=1,
+        )
+        self.do("expense", account="5600", amount=2, memo="Freight")
+        self.do(
+            "purchase",
+            party=self.supplier,
+            reference="P1",
+            landed=2,
+            landed_account="5600",
+            lines=[dict(product=self.item, qty=1, pack="Box", price=80)],
+        )
+        self.buy(4, 50)
+        self.assertEqual(self.balance("5600"), 0)
+        self.do(
+            "reserve",
+            product=self.item,
+            warehouse="Main",
+            party=self.customer,
+            qty=4,
+            until=self.day,
+        )
+        hold = self.c.reservation_set.get()
+        with self.assertRaisesRegex(ValueError, "Reserved"):
+            self.sale(3)
+        self.do("release_stock", id=hold.pk)
+        self.do(
+            "reserve",
+            product=self.item,
+            warehouse="Main",
+            party=self.customer,
+            qty=3,
+            until=self.day,
+        )
+        hold = self.c.reservation_set.last()
+
+        def invoice(price):
+            return self.do(
+                "sale",
+                party=self.customer,
+                reservation=hold.id,
+                lines=[dict(product=self.item, qty=1, pack="Box", price=price, promotion="yes")],
+            )
+
+        for price in (100, 230):
+            with self.assertRaises(ValueError):
+                invoice(price)
+        sale = invoice(200)
+        self.assertEqual(
+            (sale.total, sale.moves.get().value, sale.moves.get().quantity), (22600, -13200, -3000)
+        )
+        self.assertEqual(self.balance("1200"), 15000)
+        self.reconcile()
+        self.reverse(sale)
+        hold.refresh_from_db()
+        self.assertEqual(hold.status, "Active")
+        with self.assertRaisesRegex(ValueError, "Reserved"):
+            self.do("scrap", product=self.item, qty=4, reason="Damaged", memo="Spoilage")
+        self.do("scrap", product=self.item, qty=2, reason="Damaged", memo="Spoilage")
+        self.assertEqual(self.balance("1200"), 20000)
+        self.reconcile()
+
+    def test_multi_serial_and_batch_return_limits(self):
+        for tracking, codes, qty in [("serial", "A,B,C", 3), ("batch", "A:1,B:3", 4)]:
+            p = self.do(
+                "product", name=tracking, sku=tracking, tracking=tracking, unit="pc", stock="yes"
+            )["id"]
+            lines = [dict(product=p, qty=qty, price="3.33", lot=codes)]
+            bill = self.do("purchase", lines=lines, party=self.supplier, reference=tracking)
+            with self.assertRaises(ValueError):
+                self.do("pos", lines=[dict(product=p, qty=2, price=2, lot="A,A")])
+            inv = self.do("pos", lines=lines)
+            note = dict(product=p, qty=1, lot="A", against=inv.pk, memo="Return")
+            credit = self.do("credit", **note)
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                self.do("credit", **note)
+            self.reconcile()
+            self.reverse(credit)
+            self.reverse(inv)
+            self.reverse(bill)
+            self.reconcile()
+
+    def test_work_in_progress_and_reversal(self):
+        self.buy()
+        out = self.do("product", name="Notebook", unit="pc", sku="Note", stock="yes")["id"]
+        start = self.do(
+            "wip_start",
+            memo="Job 1",
+            output=out,
+            outputQty=2,
+            lines=[dict(product=self.item, qty=5)],
+        )
+        self.assertEqual(self.balance("WIP"), 20000)
+        self.reconcile()
+        job = self.c.job_set.get()
+        finished = self.do("wip_finish", job=job.pk, overhead=10, overhead_account="5500")
+        self.assertEqual((self.balance("WIP"), finished.total), (0, 21000))
+        with self.assertRaises(ValueError):
+            self.reverse(start)
+        with self.assertRaises(ValueError):
+            self.do("wip_finish", job=job.pk)
+        self.reconcile()
+        self.reverse(finished)
+        self.reverse(start)
+        self.reconcile()
+
+    def test_automatic_schedule_and_voucher_numbering(self):
+        from django.core.management import call_command
+
+        self.do("series", name="Petty cash", prefix="petty", start=41)
+        series = self.c.series_set.get()
+        doc = self.do(
+            "journal",
+            series=series.pk,
+            memo="Expense",
+            lines=[dict(account="5300", debit=20), dict(account="1000", credit=20)],
+        )
+        self.assertEqual(doc.number, "J-PETTY-00041")
+        self.do(
+            "schedule",
+            automatic="yes",
+            start=str(localdate() - timedelta(days=70)),
+            months=3,
+            total="100.01",
+            debit="5300",
+            credit="2300",
+            memo="Accrual",
+        )
+        for _ in range(2):
+            call_command("run_schedules")
+        self.assertEqual(self.balance("5300"), 12001)
+        latest = self.c.document_set.last()
+        self.do("reversal", day=str(latest.day), original=latest.pk, memo="Incorrect allocation")
+        call_command("run_schedules")
+        self.assertIsNone(self.c.schedule_set.get().automatic)
+        self.assertEqual(self.balance("5300"), 12001 - latest.total)
+        self.reconcile()
+
+    def test_employee_advance_and_tax_rules(self):
+        self.do("employee", code="E", name="Test", department="Sales", salary=10000)
+        employee = self.c.employee_set.get().pk
+        loan = self.do("staff_advance", employee=employee, purpose="Loan", amount=400)
+        paid = self.do("staff_advance", employee=employee, purpose="Recovery", amount=250)
+        with self.assertRaises(ValueError):
+            self.reverse(loan)
+        with self.assertRaises(ValueError):
+            self.do("staff_advance", employee=employee, purpose="Recovery", amount=151)
+        self.assertEqual(self.balance("STAFF"), 15000)
+        self.do(
+            "tax_policy", effective=self.day, name="Test", category="Salary", bands="60000,1\n*,10"
+        )
+        rule = self.c.taxpolicy_set.get()
+        salary = self.do(
+            "payroll",
+            amount=10000,
+            employee=employee,
+            period=self.day[:7],
+            tax_policy=rule.pk,
+            annual_deduction=12000,
+        )
+        self.assertEqual(salary.data["tds"], 45000)
+        self.do(
+            "tax_policy", effective=self.day, name="Fees", category="Withholding", bands="*,1.5"
+        )
+        fee = self.do(
+            "expense",
+            memo="Fees",
+            tax_policy=self.c.taxpolicy_set.last().pk,
+            amount=100,
+            account="5500",
+        )
+        self.assertEqual(fee.data["tds"], 150)
+        self.reconcile()
+        self.reverse(paid)
+        self.reverse(loan)
+        self.reconcile()
+
+    def test_portal_privacy_leave_and_two_step_requisition(self):
+        from .enterprise import leave, portal_state
+
+        self.buy()
+        invoice = self.sale()
+        visitor = User.objects.create_user("visitor")
+        self.do("portal", username="visitor", profile=f"party-{self.customer}")
+        self.assertEqual([d["number"] for d in portal_state(visitor)[0]["docs"]], [invoice.number])
+        with self.assertRaises(ObjectDoesNotExist):
+            execute(visitor, self.c.id, {"action": "request_goods"})
+        self.do("employee", code="E", name="Test", department="Sales", salary=300)
+        employee = self.c.employee_set.get().pk
+        self.do("portal", username="visitor", profile=f"employee-{employee}", allowance=2)
+        args = dict(cid=self.c.pk, start=self.day, end=self.day, memo="Travel")
+        req = leave(visitor, args)
+        with self.assertRaises(ValueError):
+            leave(visitor, args)
+        self.do("decide", id=req["id"], status="Approved", memo="OK")
+        self.assertEqual(portal_state(visitor)[0]["leave"], 1)
+        self.do("portal", username="visitor", profile="remove")
+        self.assertEqual(portal_state(visitor), [])
+        author, reviewer = [User.objects.create_user(n) for n in ("sales", "reviewer")]
+        for user in (author, reviewer):
+            self.do("member", username=user.username, role="Accountant")
+        self.do("preferences", two="yes")
+        self.do("permissions", username="sales", requests_only="yes", department="Sales")
+
+        def act(user, action, **kw):
+            return execute(
+                user, self.c.id, dict(key=str(uuid4()), action=action, memo="Review", **kw)
+            )
+
+        with self.assertRaisesRegex(ValueError, "limited"):
+            act(author, "expense", account="5300", amount=1, day=self.day)
+        req = act(author, "request_goods", product=self.item, qty=3)
+        act(reviewer, "decide", id=req["id"], status="Approved")
+        with self.assertRaises(ValueError):
+            act(reviewer, "decide", id=req["id"], status="Approved")
+        self.do("decide", id=req["id"], status="Approved", memo="OK")
+        self.assertEqual(self.c.approval_set.get(pk=req["id"]).status, "Approved")
+
+    def test_branch_report_device_revoke_and_export(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from .enterprise import combined
+
+        other = create_company(self.user, dict(name="Branch 2"))
+        self.buy()
+        data = dict(start=self.day, end=self.day, branches=[other.pk, self.c.pk])
+        report = combined(self.user, data)
+        self.assertEqual(sum(r["closing"] for r in report["rows"]), 0)
+        with self.assertRaises(ValueError):
+            combined(User.objects.create_user("other"), data)
+        client = Client()
+        second = Client()
+        path = f"/api/v1/companies/{self.c.pk}/vouchers/"
+        self.assertEqual(client.get(path).status_code, 401)
+        for session in (client, second):
+            session.force_login(self.user)
+            self.assertEqual(len(session.get(path).json()["docs"]), 1)
+        xlsx = client.get(path + "?format=xlsx")
+        wb = load_workbook(BytesIO(b"".join(xlsx.streaming_content)))
+        self.assertEqual(wb.active.cell(2, 6).value, 452)
+        pk = self.user.device_set.get(identifier=second.session["device"]).pk
+        client.post("/api/", dict(action="revoke", id=pk), content_type="application/json")
+        self.assertEqual(second.get(path).status_code, 401)
+        self.assertEqual(client.get(path).status_code, 200)
+
+    def test_optional_scanner_and_idle_expiry(self):
+        from django.utils.timezone import now
+
+        from .security import scan
+
+        with self.settings(CLAMD_SOCKET="/missing/clamd.sock"):
+            with self.assertRaisesRegex(ValueError, "blocked"):
+                scan(b"sample")
+        self.client.force_login(self.user)
+        path = f"/api/v1/companies/{self.c.pk}/vouchers/"
+        self.assertEqual(self.client.get(path).status_code, 200)
+        self.user.device_set.update(seen=now() - timedelta(minutes=35))
+        with self.settings(IDLE_MINUTES=30):
+            self.assertEqual(self.client.get(path).status_code, 401)
+        self.assertTrue(
+            self.client.post("/api/", dict(action="state"), content_type="application/json").json()[
+                "guest"
+            ]
+        )
+
+    def test_signed_event_archive(self):
+        from io import StringIO
+        from unittest.mock import patch
+
+        from django.core.management import CommandError, call_command
+
+        self.buy()
+        output = StringIO()
+        call_command("audit_archive", stdout=output)
+        content = output.getvalue()
+        self.sale()
+
+        def check(text):
+            with patch("sys.stdin", StringIO(text)):
+                call_command("audit_archive", "--check", stdout=StringIO())
+
+        check(content)
+        with self.assertRaises(CommandError):
+            check(content.splitlines(keepends=True)[0])
+        self.c.event_set.filter(pk=self.c.event_set.first().pk).update(message="edited")
+        with self.assertRaises(CommandError):
+            check(content)
+
+    def test_fund_eligibility_blocks_batch(self):
+        self.do("employee", code="E", name="Test", department="Sales", salary=10000)
+        employee = self.c.employee_set.get().pk
+        self.do("eligibility", employee=employee, SSF="Required", PF="Excluded", CIT="Optional")
+        args = dict(
+            cash="1010", period=self.day[:7], employees=[dict(employee=employee, amount=10000)]
+        )
+        with self.assertRaisesRegex(ValueError, "SSF"):
+            self.do("pay_run", **args)
+        with self.assertRaisesRegex(ValueError, "PF"):
+            self.do("pay_run", **args, SSF_employee=1, PF_employee=2)
+        self.do("pay_run", **args, SSF_employee=1)
+        self.reconcile()
+
+    def test_deposited_cheque_bounces(self):
+        bill = self.buy()
+        self.do("cheque", bill=bill.pk, amount=100, bank="1010", due=self.day, number="B4")
+        pk = self.c.cheque_set.get().pk
+        self.do("cheque_action", id=pk, status="Deposited")
+        self.assertEqual(remaining(bill), bill.total - 10000)
+        self.do("cheque_action", id=pk, status="Bounced")
+        self.assertEqual(remaining(bill), bill.total)
+        self.reconcile()
+
     def test_history_replay_controls(self):
         from .history import HEADERS, preview
 
@@ -85,6 +407,14 @@ class PostingTests(TestCase):
         self.assertEqual(self.c.sourcevoucher_set.count(), 3)
         with self.assertRaisesRegex(ValueError, "already imported"):
             preview(self.user, data)
+        self.reconcile()
+
+        pk = self.c.event_set.get(result__has_key="imported").pk
+        self.do("history_undo", id=pk, memo="Wrong company")
+        self.assertEqual((self.balance("1100"), self.balance("1200")), (0, 0))
+        self.assertEqual(self.c.sourcevoucher_set.count(), 3)
+        with self.assertRaises(ValueError):
+            self.do("history_undo", id=pk, memo="Again")
         self.reconcile()
 
     def test_layout_ownership_and_snapshot(self):

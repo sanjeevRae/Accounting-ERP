@@ -4,6 +4,7 @@ from django.db.models import Q
 
 
 class Company(models.Model):
+    preferences = models.JSONField(default=dict)
     name = models.CharField(max_length=120)
     pan = models.CharField(max_length=9, blank=True)
     address = models.CharField(max_length=180, blank=True)
@@ -14,6 +15,7 @@ class Company(models.Model):
 
 
 class Membership(models.Model):
+    access = models.JSONField(default=dict)
     workspace = models.JSONField(default=dict)
     visited = models.DateTimeField(null=True)
     user = models.ForeignKey(User, on_delete=models.PROTECT)
@@ -55,6 +57,13 @@ class Party(Owned):
 
 
 class Product(Owned):
+    costing = models.CharField(max_length=8, default="average")
+    variant = models.CharField(max_length=80, blank=True)
+    units = models.JSONField(default=dict)
+    minimum = models.PositiveBigIntegerField(default=0)
+    mrp = models.PositiveBigIntegerField(default=0)
+    buy = models.PositiveIntegerField(default=0)
+    free = models.PositiveIntegerField(default=0)
     tracking = models.CharField(max_length=8, default="none")
     zero_rated = models.BooleanField(default=False)
     sku = models.CharField(max_length=40)
@@ -123,6 +132,11 @@ class Movement(models.Model):
     product = models.ForeignKey(Product, on_delete=models.PROTECT)
     quantity = models.BigIntegerField()  # thousandths of a unit
     value = models.BigIntegerField()
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["product", "warehouse", "-document", "-id"], name="stock_layers")
+        ]
 
 
 class Allocation(models.Model):
@@ -224,6 +238,7 @@ class JournalRequest(Owned):
 
 
 class Schedule(Owned):
+    automatic = models.ForeignKey(User, null=True, on_delete=models.PROTECT)
     start = models.DateField()
     due = models.DateField(null=True)
     memo = models.CharField(max_length=250)
@@ -356,3 +371,76 @@ class BillLayout(Owned):
     footer = models.CharField(max_length=350, blank=True)
     paper = models.CharField(max_length=12)
     logo = models.BinaryField(blank=True)
+
+
+class Reservation(Owned):
+    product = models.ForeignKey(Product, on_delete=models.PROTECT)
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT)
+    party = models.ForeignKey(Party, on_delete=models.PROTECT)
+    quantity = models.PositiveBigIntegerField()
+    until = models.DateField()
+    status = models.CharField(max_length=12, default="Active")
+    sale = models.ForeignKey(Document, null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["product", "warehouse", "status", "until"], name="active_reservations"
+            )
+        ]
+
+
+class Job(Owned):
+    name = models.CharField(max_length=120)
+    start = models.ForeignKey(Document, on_delete=models.PROTECT, related_name="+")
+    finish = models.ForeignKey(Document, on_delete=models.PROTECT, null=True, related_name="+")
+    output = models.ForeignKey(Product, on_delete=models.PROTECT)
+    quantity = models.PositiveBigIntegerField()
+
+
+class Approval(Owned):
+    author = models.ForeignKey(User, on_delete=models.PROTECT, related_name="+")
+    kind = models.CharField(max_length=24)
+    details = models.JSONField(default=dict)
+    status = models.CharField(max_length=20, default="Pending")
+    reviewer = models.ForeignKey(User, on_delete=models.PROTECT, null=True, related_name="+")
+    decision = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+
+class Portal(Owned):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    employee = models.ForeignKey(Employee, null=True, on_delete=models.PROTECT)
+    party = models.ForeignKey(Party, null=True, on_delete=models.PROTECT)
+    allowance = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = ("company", "user")
+
+
+class Device(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    identifier = models.CharField(max_length=64, unique=True)
+    agent = models.CharField(max_length=180)
+    ip = models.GenericIPAddressField(null=True)
+    created = models.DateTimeField(auto_now_add=True)
+    seen = models.DateTimeField(auto_now_add=True)
+    revoked = models.BooleanField(default=False)
+
+
+class TaxPolicy(Owned):
+    effective = models.DateField()
+    name = models.CharField(max_length=80)
+    rules = models.JSONField()
+
+    class Meta:
+        unique_together = ("company", "effective", "name")
+
+
+class Series(Owned):
+    name = models.CharField(max_length=60)
+    prefix = models.CharField(max_length=8)
+    next_number = models.PositiveIntegerField()
+
+    class Meta:
+        unique_together = (("company", "name"), ("company", "prefix"))

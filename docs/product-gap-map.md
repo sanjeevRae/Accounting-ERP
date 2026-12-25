@@ -2,17 +2,17 @@
 
 Khata is a Nepal-focused accounting pilot. The comparison uses the requested products as workflow benchmarks. It is based on code, tests, and the accounting requirements, with no live vendor installations, version-specific feature audit, customer backups or vendor-certified export samples. A source label records provenance. It does not prove compatibility with that product's native database. IRD submission remains excluded by design.
 
-See the [billing and trading guide](trading.md) for the latest workflows and deployment notes.
+See the [Control desk guide](control-desk.md) and [billing and trading guide](trading.md) for the latest workflows and deployment notes.
 
 ## What works today
 
 | Area | Available workflows | Important boundary |
 | --- | --- | --- |
 | Ledgers | Chart, manual and reviewed journals, contra transfers, day book, cash book, bank book, account ledger, group totals, balance sheet, trial balance, P&L and period locking | Hierarchical group totals and splits across two projects for expenses and journals. Financial reports in NPR |
-| Selling and buying | Quotes, orders, approvals, partial fulfillment, credit and cash sales, POS, returns, advances, allocations, aging, statements, credit limits and write-offs | No independent goods receipt, delivery note or three-way match |
-| Tax | Editable and dated VAT, inclusive and exclusive amounts, exempt and zero rating, VAT on expenses, TDS by amount or percentage, settlement, recovery and reconciliation | Manual eligibility and tax policy. No filing, certification or statutory payroll calculation |
+| Selling and buying | Quotes, orders, approvals, partial fulfillment, credit and cash sales, POS, returns, advances, allocations, aging, statements, credit limits and write-offs | Print receipt and dispatch notes against posted stock movements. Independent receipt and three-way matching remain open |
+| Tax | Editable and dated VAT, inclusive and exclusive amounts, exempt and zero rating, VAT on expenses, TDS by amount or percentage, settlement, recovery and reconciliation | Configurable eligibility and tax bands require professional review. No filing or certification |
 | Finance | Separate fixed-rate term loans, pooled borrowing, capital movements, scheduled journals, straight-line depreciation, disposal, budgets, financial ratios, realized FX differences on single bills, cheque recording, full payoff, cash flow and 13-week forecast | No automatic loan interest accrual, FX revaluation or consolidated eliminations |
-| Inventory | Warehouse movements, counts, moving average, stock cards, versioned recipes, overhead, batch and serial movements, expiry alerts and scanner entry | One lot or serial per SKU per document. Landed costs and tracked production remain open |
+| Inventory | Average or FIFO by warehouse, stock cards, pack units, MRP, free quantities, multiple lots and serials, reservations, freight allocation, recipes, overhead, work in progress, expiry and scanner entry | Tracked production and opening stock remain open |
 | Continuity and access | Owner, accountant and viewer permissions, optional or enforced MFA, draft recovery, retry protection, event trail and backup tooling | Recovery depends on confirmed saves. Database administrators can modify stored data |
 | Migration | Mapped CSV, TSV, one-sheet XLSX, limited Tally contact XML, approval and reconciliation of opening balances | Separate CSV replay for six voucher kinds. Native backups need conversion |
 
@@ -25,7 +25,7 @@ The rows identify workflows to prove in a side-by-side evaluation. Features and 
 | Tally 7.2 | Ledger and voucher entry, bill references, opening trial balance and stock | Rehearse an actual legacy export, verify encoding, fiscal dates, group ancestry and historical voucher numbers |
 | TallyPrime | Multiple banks, registers, reviewed journals, cost centres and outstanding bills | Validate native XML variants, split allocations, account hierarchies, post-dated instruments, interest and revaluation |
 | BUSY Accounting | Mapped masters and balances, orders, inventory, taxation and bank reconciliation | Check price lists, alternate units, discount schemes, serial/batch ledgers and branch reporting |
-| Marg ERP 9 | POS, SKU lookup, purchase returns, stock and expiry-sensitive migration review | Validate batch, expiry and near-expiry returns. Add MRP, free stock, pack conversions and distributor schemes before a pharmacy rollout |
+| Marg ERP 9 | POS, SKU lookup, purchase returns, stock and expiry-sensitive migration review | Validate batch, expiry and near-expiry returns. Test MRP, free stock, pack conversions and distributor schemes before a pharmacy rollout |
 | Swastik Accounting | Nepal fiscal years, AD input, BS voucher dates, PAN, VAT, TDS, trial balance and statements | Validate real Nepali exports, BS input, local tax schedules, print formats, withholding classes and auditor workpapers |
 | Tigg | Web access, company switching, drafts, uploads, orders, inventory, POS, CRM and project reporting | Verify source export coverage, offline and restaurant POS requirements, approval routing, mobile workflows and integration needs |
 
@@ -38,10 +38,10 @@ The rows identify workflows to prove in a side-by-side evaluation. Features and 
 - [ ] **Before any live cutover** — get anonymized exports and independent control reports for the exact product version. Reconcile each account, party, reference, warehouse, asset and tax period to zero difference. Rehearse a restore and parallel close. Secure accountant signoff on statutory formats and policies.
 - [ ] **Migration coverage** — build versioned adapters and redacted regression fixtures. Preserve original IDs, cancellations, allocations, foreign balances, documents and audit links when replaying history. Prove replay equals the source trial balance and cannot duplicate an opening.
 - [ ] **Core finance** — variable rates, partial prepayments, accrued interest, cheque printing, bank feeds, formal cash flow policy for journals, FX closing and reversals, extended multi-project allocations and branch eliminations.
-- [ ] **Trading and production** — receipt and dispatch notes, reservations, three-way matching, multi-lot lines, multiple units, discount schemes, landed cost, work in progress and offline cold start.
-- [ ] **Security and scale** — administrative MFA recovery, finer payroll permissions, immutable off-host audit retention, attachment scanning, server-side history search and exports, restore drills and concurrent load tests at customer size.
+- [ ] **Trading and production** — pre-invoice receipts and dispatch, partial fulfillment of reservations, three-way matching, tracked production and offline cold start.
+- [ ] **Security and scale** — administrative MFA recovery, finer payroll permissions, immutable off-host audit retention, live scanner verification, server-side history search and large exports, restore drills and concurrent load tests at customer size.
 - [ ] **Release** — validate legal, privacy, deployment, support and monitoring requirements in the [release checklist](roadmap.md). Include payroll contributions, withholding rules, asset taxes and issue numbering in the statutory review.
 
 ## Verification evidence
 
-The SQLite and PostgreSQL test runs each exercised 80 tests, including five Chromium workflows and two performance checks. The concurrent writer exercise ran separately on both engines and included simultaneous requests for the same loan installment and a single POS reference. A 5,000-contact preview plus commit took 0.63 s and 53 queries on SQLite, 0.41 s and 27 queries on PostgreSQL in one local run. These figures cover the service and database with synthetic data. They exclude upload, workbook conversion, page refresh and browser rendering. The workspace still loads full history in batches. A benchmark result is not an uptime or capacity guarantee.
+The SQLite and PostgreSQL test runs each exercised 92 tests, including six Chromium workflows and two performance checks. The concurrent writer exercise ran separately on both engines and included simultaneous requests for the same loan installment and a single POS reference. A 5,000-contact preview plus commit used 53 queries on SQLite and 27 queries on PostgreSQL in the local checks. These figures cover the service and database with synthetic data. They exclude upload, workbook conversion, page refresh and browser rendering. The workspace still loads full history in batches. A benchmark result is not an uptime or capacity guarantee.

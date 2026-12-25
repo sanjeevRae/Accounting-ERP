@@ -43,7 +43,7 @@ def evidence(request, pk):
         .first()
     )
     if not file or (
-        file.document.kind == "payroll"
+        file.document.kind in ("payroll", "staff_advance")
         and not request.user.membership_set.filter(company=file.company, role="Owner").exists()
     ):
         raise Http404
@@ -99,7 +99,13 @@ def state(request, data):
         companies=[dict(id=m.company_id, name=m.company.name) for m in memberships],
         **dates(),
     )
+    from .security import devices
+
+    result.update(devices(request))
     if not memberships:
+        from .enterprise import portal_state
+
+        result["portals"] = portal_state(user)
         return result
     recent = max(memberships, key=lambda x: x.visited.timestamp() if x.visited else 0)
     m = next((m for m in memberships if m.company_id == request.session.get("cid")), recent)
@@ -114,12 +120,37 @@ def state(request, data):
     from .finance import finance_state
 
     result.update(finance_state(c, m.role))
+    approvals = c.approval_set.order_by("-pk")
+    if not owner:
+        approvals = approvals.exclude(kind="Leave")
+    result.update(
+        preferences=c.preferences
+        if owner
+        else {k: v for k, v in c.preferences.items() if k not in ("budgets", "funds")},
+        access=m.access,
+        approvals=list(
+            approvals.values(
+                "id",
+                "kind",
+                "details",
+                "status",
+                "decision",
+                "author__username",
+                "reviewer__username",
+            )
+        ),
+        jobs=list(c.job_set.filter(start__reversal__isnull=True).values()),
+        holds=list(c.reservation_set.filter(status="Active", until__gte=localdate()).values()),
+        series=list(c.series_set.values()),
+        policies=list(c.taxpolicy_set.order_by("-effective").values()),
+    )
     result["vatRates"] = list(c.vatrate_set.order_by("-effective").values("effective", "rate"))
     result.update(
         recipes=list(c.recipe_set.order_by("-id").values()),
         prices=list(c.pricerule_set.values()),
         cheques=list(c.cheque_set.order_by("due", "id").values()),
         lots=list(c.lot_set.values()),
+        warehousesById=dict(c.warehouse_set.values_list("id", "name")),
         warehouses=list(c.warehouse_set.order_by("id").values_list("name", flat=True)),
         projects=list(c.project_set.values()),
         leads=list(c.lead_set.order_by("follow_up").values()),
@@ -154,9 +185,9 @@ def state(request, data):
             )
         ),
         files=list(
-            c.evidence_set.exclude(document__kind="payroll" if not owner else "none").values(
-                "id", "name", "document_id"
-            )
+            c.evidence_set.exclude(
+                document__kind__in=["payroll", "staff_advance"] if not owner else []
+            ).values("id", "name", "document_id")
         ),
         require_po=c.require_po,
     )
@@ -167,7 +198,28 @@ def state(request, data):
     if m.role == "Owner":
         result["layout"] = c.billlayout_set.values("id", "heading", "footer", "paper").last()
         result["attendance"] = list(c.attendance_set.order_by("-day", "employee_id").values())
-        result["members"] = list(c.membership_set.values("user__username", "role"))
+        result["members"] = list(c.membership_set.values("user__username", "role", "access"))
+        result["links"] = list(
+            c.portal_set.values("user__username", "employee_id", "party_id", "allowance")
+        )
+        result["batches"] = [
+            dict(
+                id=e.pk,
+                created=e.created,
+                count=len(e.result["imported"]),
+                digest=e.result["history"][:12],
+            )
+            for e in c.event_set.filter(result__has_key="imported")
+            .exclude(
+                pk__in=[
+                    r["undone"]
+                    for r in c.event_set.filter(result__has_key="undone").values_list(
+                        "result", flat=True
+                    )
+                ]
+            )
+            .order_by("-id")[:20]
+        ]
         result["imports"] = list(
             c.event_set.filter(result__has_key="migration")
             .order_by("-pk")
@@ -214,7 +266,7 @@ def audit_page(m, before=None):
                 message=e["message"]
                 if m.role == "Owner"
                 or not e["message"].startswith(
-                    ("Added employee", "Posted SAL-", "Recorded attendance")
+                    ("Added employee", "Posted SAL-", "Posted EMP-", "Recorded attendance")
                 )
                 else "Payroll activity",
             )
@@ -265,7 +317,8 @@ def document_page(m, after):
             allocations=[],
         )
         if m.role != "Owner" and (
-            d["kind"] == "payroll" or d["data"].get("original", "").startswith("SAL-")
+            d["kind"] in ("payroll", "staff_advance")
+            or d["data"].get("original", "").startswith(("SAL-", "EMP-"))
         ):
             d.update(memo="Payroll", data={"issuer": d["data"]["issuer"]})
         index[d["id"]] = d
@@ -298,6 +351,10 @@ def api(request):
         if action == "state":
             return JsonResponse(state(request, data))
         if action == "logout":
+            if request.user.is_authenticated:
+                request.user.device_set.filter(identifier=request.session.get("device")).update(
+                    revoked=True
+                )
             logout(request)
         elif action in ("login", "register"):
             require(not settings.DEMO, "Use a private installation to sign in.")
@@ -330,6 +387,24 @@ def api(request):
                 authorized(request, enrolling=action in ("begin_mfa", "confirm_mfa")),
                 "Session expired. Reload to sign in.",
             )
+            if action == "leave":
+                from .enterprise import leave
+
+                return JsonResponse(leave(request.user, data))
+            if action == "revoke":
+                from .models import Device
+
+                require(
+                    Device.objects.filter(pk=data["id"], user=request.user)
+                    .exclude(identifier=request.session.get("device"))
+                    .update(revoked=True),
+                    "Select another login.",
+                )
+                return JsonResponse({})
+            if action == "combined":
+                from .enterprise import combined
+
+                return JsonResponse(combined(request.user, data))
             if action in ("history_preview", "history_approve"):
                 from .history import preview
 
@@ -447,6 +522,7 @@ def api(request):
             if action in ("begin_mfa", "confirm_mfa"):
                 return JsonResponse(enrollment(request, data))
             if action == "company":
+                require(not request.user.portal_set.exists(), "Use a separate bookkeeping account.")
                 c = create_company(request.user, data)
                 request.session["cid"] = c.id
             elif action == "switch":
@@ -466,3 +542,58 @@ def api(request):
     except (ValueError, TypeError, KeyError, OverflowError, AttributeError) as exc:
         error = str(exc) if type(exc) is ValueError else "Check the submitted fields."
     return JsonResponse({"error": error}, status=400)
+
+
+@never_cache
+def vouchers(request, cid):
+    """Authenticated cursor feed or streamed voucher register workbook."""
+    from django.http import HttpResponseNotAllowed
+
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    if not authorized(request):
+        return JsonResponse({"error": "Sign in first."}, status=401)
+    m = request.user.membership_set.filter(company_id=cid).select_related("company").first()
+    if not m:
+        raise Http404
+    try:
+        after = int(request.GET.get("after", "0"))
+        require(0 <= after < 2**53, "Invalid cursor.")
+    except ValueError:
+        return JsonResponse({"error": "Invalid cursor."}, status=400)
+    if request.GET.get("format") != "xlsx":
+        return JsonResponse(document_page(m, after))
+    from tempfile import SpooledTemporaryFile
+
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Register")
+    sheet.append(["Voucher", "AD", "BS", "Kind", "Party", "NPR", "Tax NPR", "Reversal of ID"])
+    while True:
+        page = document_page(m, after)
+        for d in page["docs"]:
+            cells = []
+            for value in [
+                d["number"],
+                d["day"],
+                d["bs"],
+                d["kind"],
+                (d["data"].get("party") or [""])[0],
+                d["total"] / 100,
+                d["tax"] / 100,
+                d["original"],
+            ]:
+                cell = WriteOnlyCell(sheet, value=value)
+                if isinstance(value, str):
+                    cell.data_type = "s"
+                cells.append(cell)
+            sheet.append(cells)
+            after = d["id"]
+        if not page["more"]:
+            break
+    output = SpooledTemporaryFile(max_size=1024 * 1024)
+    workbook.save(output)
+    output.seek(0)
+    return FileResponse(output, as_attachment=True, filename=f"vouchers-{cid}.xlsx")

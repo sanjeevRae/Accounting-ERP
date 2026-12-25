@@ -1,0 +1,376 @@
+"""Optional policies. Every mutation runs with the company row locked."""
+
+import re
+from datetime import timedelta
+
+from django.contrib.auth.models import User
+from django.db import transaction
+from django.db.models import Q, Sum
+from django.utils.timezone import localdate
+
+from .engine import amount, fetch, field, read_day, require, rounded
+from .models import Account, Approval, Company, Employee, Entry, Party, Product, TaxPolicy
+
+actions = {
+    "eligibility",
+    "series",
+    "tax_policy",
+    "product_policy",
+    "request_goods",
+    "decide",
+    "portal",
+    "preferences",
+    "permissions",
+    "department_budget",
+}
+
+
+def rules_from(data):
+    kind = field(data, "category", 16)
+    require(kind in ("Salary", "Withholding"), "Select tax category.")
+    bands = []
+    floor = 0
+    for line in field(data, "bands", 2000).splitlines():
+        cap, sep, rate = line.partition(",")
+        require(
+            rate.strip() and floor is not None, "Check the rate and put the unlimited band last."
+        )
+        rate = amount(rate)
+        cap = None if cap.strip() == "*" else amount(cap)
+        require(
+            sep and rate <= 10000 and (cap is None or cap > floor),
+            "Use increasing annual upper bounds and rates up to 100%.",
+        )
+        bands.append([cap, rate])
+        floor = cap
+    require(
+        floor is None and (kind == "Salary" or len(bands) == 1),
+        "Finish with *,rate. Withholding uses a single rate.",
+    )
+    return dict(category=kind, bands=bands)
+
+
+def apply_tax(c, day, kind, data, info, base):
+    if not data.get("tax_policy"):
+        return data
+    policy = fetch(TaxPolicy, c, data["tax_policy"])
+    current = (
+        c.taxpolicy_set.filter(name=policy.name, effective__lte=day).order_by("-effective").first()
+    )
+    require(
+        current == policy and not any(amount(data.get(k)) for k in ("tds", "tds_rate")),
+        "Select the current tax rule and clear manual TDS.",
+    )
+    rules = policy.rules
+    salary = kind == "payroll"
+    require((rules["category"] == "Salary") == salary, "Check the tax category.")
+    info.update(policy=policy.pk, policy_name=policy.name)
+    if not salary:
+        rate = rules["bands"][0][1]
+        require(rate, "Use manual zero for an exempt transaction.")
+        return {**data, "tds_rate": f"{rate // 100}.{rate % 100:02}"}
+    deduction = amount(data.get("annual_deduction"))
+    taxable = max(0, 12 * base - deduction)
+    floor = tax = 0
+    for cap, rate in rules["bands"]:
+        top = min(cap or taxable, taxable)
+        tax += (top - floor) * rate
+        floor = top
+        if floor == taxable:
+            break
+    monthly = rounded(tax, 120000)
+    info.update(annual_deduction=deduction, taxable_salary=taxable, annual_tax=rounded(tax, 10000))
+    return {**data, "tds": f"{monthly // 100}.{monthly % 100:02}"}
+
+
+def advance(c, accounts, data, cash, day):
+    employee = fetch(Employee, c, data.get("employee"))
+    code = "STAFF"
+    accounts[code], _ = Account.objects.get_or_create(
+        company=c, code=code, defaults={"name": "Employee advances and loans", "kind": "Asset"}
+    )
+    value = amount(data.get("amount"))
+    require(value > 0, "Enter the advance or repayment.")
+    docs = c.document_set.filter(kind="staff_advance", data__employee=employee.pk)
+    require(
+        not docs.filter(Q(day__gt=day) | Q(reversal__day__gt=day)).exists(),
+        "Check later employee transactions.",
+    )
+    purpose = field(data, "purpose", 16)
+    require(purpose in ("Loan", "Advance", "Recovery"), "Select an advance type.")
+    if purpose == "Recovery":
+        outstanding = sum(d.data["principal"] for d in docs.filter(reversal__isnull=True))
+        require(value <= outstanding, "Recovery exceeds employee balance.")
+        value = -value
+    return (
+        abs(value),
+        [(code, value), (cash, -value)],
+        dict(employee=employee.pk, principal=value, purpose=purpose),
+    )
+
+
+def leave_used(c, employee, year):
+    return sum(
+        r["days"]
+        for r in c.approval_set.filter(
+            kind="Leave", details__employee=employee.pk, details__year=year
+        )
+        .exclude(status="Rejected")
+        .values_list("details", flat=True)
+    )
+
+
+@transaction.atomic
+def leave(user, data):
+    c = Company.objects.select_for_update().get(pk=data["cid"])
+    link = c.portal_set.get(user=user, employee__isnull=False)
+    start, end = read_day(data.get("start")), read_day(data.get("end"))
+    days = (end - start).days + 1
+    require(
+        start >= localdate()
+        and start.year == end.year
+        and 0 < days <= link.allowance - leave_used(c, link.employee, start.year),
+        "Check dates and available leave in this calendar year.",
+    )
+    require(
+        not c.approval_set.filter(
+            kind="Leave",
+            details__employee=link.employee_id,
+            details__start__lte=str(end),
+            details__end__gte=str(start),
+        )
+        .exclude(status="Rejected")
+        .exists(),
+        "Leave already requested for these dates.",
+    )
+    request = c.approval_set.create(
+        author=user,
+        kind="Leave",
+        details=dict(
+            employee=link.employee_id,
+            name=link.employee.name,
+            year=start.year,
+            start=str(start),
+            end=str(end),
+            days=days,
+            memo=field(data, "memo", 250),
+        ),
+    )
+    return {"id": request.pk}
+
+
+def portal_state(user):
+    result = []
+    for link in user.portal_set.select_related("company", "employee", "party"):
+        c = link.company
+        docs = c.document_set.filter(reversal__isnull=True).exclude(kind="reversal")
+        row = dict(cid=c.pk, company=c.name)
+        if link.employee_id:
+            docs = docs.filter(kind="payroll", data__employee=link.employee_id)
+            row.update(
+                name=link.employee.name,
+                leave=link.allowance - leave_used(c, link.employee, localdate().year),
+                requests=list(
+                    c.approval_set.filter(
+                        author=user, kind="Leave", details__employee=link.employee_id
+                    ).values("details", "status", "decision")
+                ),
+            )
+        else:
+            row.update(name=link.party.name)
+            docs = docs.filter(
+                party=link.party,
+                kind__in=[
+                    "sale",
+                    "purchase",
+                    "receipt",
+                    "payment",
+                    "credit",
+                    "debit",
+                    "advance",
+                    "pos",
+                ],
+            )
+        row["docs"] = list(
+            docs.order_by("-day", "-pk").values("day", "number", "total", "tax", "kind", "due")[
+                :250
+            ]
+        )
+        result.append(row)
+    return result
+
+
+def enterprise(c, member, data):
+    user = member.user
+    a = data["action"]
+    if a == "request_goods":
+        require(
+            not c.preferences.get("two") or member.role != "Owner",
+            "Ask another user to submit the request so the owner can provide final approval.",
+        )
+        product = fetch(Product, c, data.get("product"))
+        qty = amount(data.get("qty"), 1000)
+        require(qty, "Enter a positive quantity.")
+        req = c.approval_set.create(
+            kind="Requisition",
+            author=user,
+            details=dict(
+                product=product.pk,
+                name=product.name,
+                qty=qty,
+                memo=field(data, "memo", 250),
+                department=member.access.get("department", ""),
+                two=c.preferences.get("two", False),
+                by_owner=member.role == "Owner",
+            ),
+        )
+        return f"Purchase requisition #{req.pk}", {"id": req.pk}
+    if a == "decide":
+        req = fetch(Approval, c, data.get("id"))
+        require(
+            req.author != user and req.reviewer != user and req.status in ("Pending", "Reviewed"),
+            "A different reviewer is required.",
+        )
+        first = req.status == "Pending" and req.details.get("two")
+        if first:
+            require(member.role == "Accountant", "The owner must be reserved for final approval.")
+        elif member.role != "Owner":
+            require(
+                req.kind == "Requisition"
+                and not req.details.get("two")
+                and c.membership_set.filter(user=req.author, role="Owner").exists(),
+                "Owner approval required.",
+            )
+        decision = field(data, "status", 12)
+        require(decision in ("Approved", "Rejected"), "Select a decision.")
+        if first and decision == "Approved":
+            req.reviewer = user
+            decision = "Reviewed"
+        req.status = decision
+        req.decision += f"{user.username} · {decision} · {field(data, 'memo', 250)}\n"
+        req.save()
+        return f"{req.kind} #{req.pk} · {decision}", {}
+    require(member.role == "Owner", "Only the owner can change policies.")
+    if a == "series":
+        prefix = field(data, "prefix", 8).upper()
+        n = amount(data.get("start"), 1)
+        require(
+            re.fullmatch("[A-Z0-9]{1,8}", prefix) and 0 < n <= 999999999,
+            "Check prefix and starting number.",
+        )
+        c.series_set.create(name=field(data, "name", 60), prefix=prefix, next_number=n)
+        return "Added journal series " + prefix, {}
+    if a == "product_policy":
+        from .inventory import attributes
+
+        product = fetch(Product, c, data.get("product"))
+        fields = attributes({**data, "unit": product.unit})
+        require(
+            product.costing == fields["costing"] or not product.movement_set.exists(),
+            "Costing is fixed after the first movement.",
+        )
+        for k, v in fields.items():
+            setattr(product, k, v)
+        product.save(update_fields=list(fields))
+        return "Changed stock policy " + product.sku, {}
+    if a == "tax_policy":
+        name = field(data, "name", 80)
+        c.taxpolicy_set.create(
+            effective=read_day(data["effective"]), name=name, rules=rules_from(data)
+        )
+        return "Added tax rule " + name, {}
+    if a == "portal":
+        person = User.objects.get(username=field(data, "username", 100))
+        if data.get("profile") == "remove":
+            c.portal_set.filter(user=person).delete()
+            return "Revoked portal access for " + person.username, {}
+        require(
+            not person.membership_set.exists(), "Use a dedicated portal login without book access."
+        )
+        key, pk = field(data, "profile", 32).split("-")
+        require(key in ("employee", "party"), "Select a profile.")
+        allowance = amount(data.get("allowance"), 1)
+        require(allowance <= 366, "Check annual leave.")
+        c.portal_set.update_or_create(
+            user=person,
+            defaults=dict(
+                employee=fetch(Employee, c, pk) if key == "employee" else None,
+                party=fetch(Party, c, pk) if key == "party" else None,
+                allowance=allowance,
+            ),
+        )
+        return "Updated portal access for " + person.username, {}
+    if a == "permissions":
+        target = c.membership_set.get(
+            user__username=field(data, "username", 100), role="Accountant"
+        )
+        target.access = dict(
+            department=field(data, "department", 80, False),
+            requests_only=data.get("requests_only") == "yes",
+        )
+        target.save(update_fields=["access"])
+        return "Changed posting rights for " + target.user.username, {}
+    prefs = c.preferences
+    if a == "eligibility":
+        staff = fetch(Employee, c, data.get("employee"))
+        funds = {}
+        for name in ("SSF", "PF", "CIT"):
+            rule = field(data, name, 10)
+            require(
+                rule in ("Optional", "Required", "Excluded"), "Select eligibility for each fund."
+            )
+            funds[name] = rule
+        prefs.setdefault("funds", {})[str(staff.pk)] = funds
+    elif a == "department_budget":
+        dept = field(data, "department", 80)
+        year = amount(data["year"], 1)
+        require(2000 <= year <= 2100, "Check AD year.")
+        prefs.setdefault("budgets", {}).setdefault(str(year), {})[dept] = amount(data["amount"])
+    else:
+        prefs.update(two=data.get("two") == "yes", bilingual=data.get("bilingual") == "yes")
+    c.save(update_fields=["preferences"])
+    return "Updated company preferences", {}
+
+
+def combined(user, data):
+    """Combine selected branch books by code, checking classification and access."""
+    start, end = read_day(data["start"]), read_day(data["end"])
+    ids = data["branches"]
+    require(
+        start <= end
+        and isinstance(ids, list)
+        and 1 <= len(ids) <= 50
+        and all(type(i) is int for i in ids),
+        "Check branches and dates.",
+    )
+    names = dict(
+        user.membership_set.filter(company_id__in=ids).values_list("company_id", "company__name")
+    )
+    require(len(names) == len(ids), "Duplicate or unavailable branch.")
+    before = start - (end - start) - timedelta(days=1)
+    cols = {}
+    for code, name, kind, book in Account.objects.filter(company_id__in=ids).values_list(
+        "code", "name", "kind", "book"
+    ):
+        row = cols.setdefault(
+            code, dict(code=code, name=name, kind=kind, book=book, current=0, prior=0, closing=0)
+        )
+        require(
+            (row["name"], row["kind"], row["book"]) == (name, kind, book),
+            f"Align branch charts first. Account {code} differs.",
+        )
+    entries = Entry.objects.filter(document__company_id__in=ids, document__day__lte=end)
+    operating = ~Q(document__kind="year_end")
+    for r in entries.values("account__code").annotate(
+        closing=Sum("amount"),
+        current=Sum("amount", filter=operating & Q(document__day__gte=start)),
+        prior=Sum(
+            "amount", filter=operating & Q(document__day__gte=before, document__day__lt=start)
+        ),
+    ):
+        cols[r.pop("account__code")].update({k: v or 0 for k, v in r.items()})
+    return dict(
+        rows=sorted(cols.values(), key=lambda row: row["code"]),
+        branches=list(names.values()),
+        previous=before,
+    )

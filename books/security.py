@@ -32,7 +32,7 @@ def valid(factor, token):
     return True
 
 
-def check_limit(request, name):
+def client_ip(request):
     ip = request.META.get("REMOTE_ADDR")
     if getattr(settings, "SECURE_PROXY_SSL_HEADER", None):
         import ipaddress
@@ -41,6 +41,11 @@ def check_limit(request, name):
             ip = str(ipaddress.ip_address(request.META.get("HTTP_X_REAL_IP", ip)))
         except ValueError:
             pass
+    return ip
+
+
+def check_limit(request, name):
+    ip = client_ip(request)
     failures = AccessAttempt.objects.filter(
         success=False, created__gt=now() - timedelta(minutes=10)
     )
@@ -98,7 +103,82 @@ def enrollment(request, data):
 def authorized(request, *, enrolling=False):
     if not request.user.is_authenticated:
         return False
+    if not settings.DEMO and not active_device(request):
+        from django.contrib.auth import logout
+
+        logout(request)
+        return False
     factor = AuthFactor.objects.filter(user=request.user).values_list("pk", flat=True).first()
     if factor:
         return request.session.get("verified") == factor
     return enrolling or not settings.REQUIRE_MFA
+
+
+def active_device(request):
+    import secrets
+
+    from .models import Device
+
+    token = request.session.get("device")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        request.session["device"] = token
+        Device.objects.create(
+            user=request.user,
+            identifier=token,
+            agent=request.META.get("HTTP_USER_AGENT", "")[:180],
+            ip=client_ip(request),
+        )
+        return True
+    record = Device.objects.filter(user=request.user, identifier=token, revoked=False).first()
+    if not record or (now() - record.seen).total_seconds() > settings.IDLE_MINUTES * 60:
+        return False
+    if (now() - record.seen).total_seconds() > 30:
+        Device.objects.filter(pk=record.pk).update(seen=now())
+    return True
+
+
+def devices(request):
+    rows = request.user.device_set.filter(
+        revoked=False, seen__gte=now() - timedelta(minutes=settings.IDLE_MINUTES)
+    ).order_by("-seen")
+    return dict(
+        devices=[
+            dict(
+                id=r.pk,
+                current=r.identifier == request.session.get("device"),
+                agent=r.agent,
+                ip=r.ip,
+                seen=r.seen,
+            )
+            for r in rows[:50]
+        ],
+        attempts=list(
+            AccessAttempt.objects.filter(username=request.user.username)
+            .order_by("-pk")
+            .values("ip", "created", "success")[:10]
+        ),
+    )
+
+
+def scan(content):
+    """ClamAV INSTREAM over a local Unix socket. Fail closed when configured."""
+    import socket
+    import struct
+
+    if not settings.CLAMD_SOCKET:
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as agent:
+            agent.settimeout(5)
+            agent.connect(settings.CLAMD_SOCKET)
+            agent.sendall(b"zINSTREAM\x00")
+            for offset in range(0, len(content), 65536):
+                block = content[offset : offset + 65536]
+                agent.sendall(struct.pack(">I", len(block)) + block)
+            agent.sendall(bytes(4))
+            with agent.makefile("rb") as result:
+                reply = result.read(len(b"stream: OK\x00"))
+    except OSError:
+        raise ValueError("Scanner unavailable. Attachment blocked.")
+    require(reply == b"stream: OK\x00", "Attachment rejected by scanner.")

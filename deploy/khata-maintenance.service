@@ -1,0 +1,12 @@
+[Unit]
+Description=Khata schedule processing and ledger verification
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/khata
+UMask=0077
+ExecStart=/usr/bin/docker compose exec -T web python manage.py run_schedules
+ExecStart=/usr/bin/docker compose exec -T web python manage.py verify_books
+ExecStart=/usr/bin/docker compose exec -T web python manage.py clearsessions

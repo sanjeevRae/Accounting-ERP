@@ -150,6 +150,7 @@ def replay(c, user, data):
 def preview(user, data):
     c = Company.objects.select_for_update().get(pk=data["cid"])
     m = c.membership_set.get(user=user, role__in=("Owner", "Accountant"))
+    require(not m.access.get("requests_only"), "Import unavailable.")
     report = replay(c, user, data)
     transaction.set_rollback(True)
     if data["action"] == "history_approve":
@@ -180,8 +181,47 @@ def commit(c, user, data):
         member = c.membership_set.exclude(user=user).get(
             pk=check_ticket("approval"), role="Accountant"
         )
+        require(not member.access.get("requests_only"), "Reviewer permissions changed.")
         reviewer = " · reviewed by " + member.user.username
     return (
         f"Imported {len(report['vouchers'])} historical vouchers · {report['digest'][:12]}{reviewer}",
-        {"history": report["digest"]},
+        {
+            "history": report["digest"],
+            "imported": list(
+                c.sourcevoucher_set.filter(reference__in=[r[0].upper() for r in report["vouchers"]])
+                .order_by("document_id")
+                .values_list("document_id", flat=True)
+            ),
+        },
     )
+
+
+def undo(c, user, data):
+    from .engine import field, read_day
+    from .models import Event
+
+    batch = Event.objects.get(company=c, pk=data["id"], result__has_key="imported")
+    ids = batch.result["imported"]
+    memo = field(data, "memo", 250)
+    day = read_day(data["day"])
+    require(
+        len(ids) == c.sourcevoucher_set.filter(document_id__in=ids).count() and ids,
+        "Missing source references.",
+    )
+    require(
+        not c.document_set.filter(pk__in=ids, reversal__isnull=False).exists(),
+        "Batch contains reversed documents.",
+    )
+    reversals = []
+    for pk in reversed(ids):
+        reversal = post(
+            c,
+            user,
+            "reversal",
+            dict(day=str(day), original=pk, memo=f"Import #{batch.pk} · {memo}"),
+        )
+        reversals.append(reversal.pk)
+    return f"Reversed history import #{batch.pk} · {len(ids)} vouchers", {
+        "undone": batch.pk,
+        "reversals": reversals,
+    }

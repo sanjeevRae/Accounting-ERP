@@ -138,6 +138,7 @@ def undo_installment(c, doc, day):
     )
     require(day == doc.day, "Reverse an installment on its original date.")
     s.posted -= 1
+    s.automatic = None
     s.due = doc.day
     s.save()
 
@@ -161,6 +162,7 @@ def schedule_action(c, user, action, data):
             "Select two different non-control accounts.",
         )
         s = Schedule.objects.create(
+            automatic=user if data.get("automatic") == "yes" else None,
             company=c,
             start=day,
             due=day,
@@ -252,6 +254,10 @@ def finance(c, user, role, action, data):
             payload["project"] = fetch(Project, c, data["project"]).pk
         from .engine import project_share
 
+        if data.get("series"):
+            from .models import Series
+
+            payload["series"] = fetch(Series, c, data["series"]).pk
         payload.update(project_share(c, data))
         req = JournalRequest.objects.create(
             company=c, author=user, day=day, payload=payload, total=total
@@ -365,6 +371,7 @@ def finance_state(c, role):
         schedules.append(
             dict(
                 id=s.pk,
+                automatic=bool(s.automatic_id),
                 start=s.start,
                 due=s.due,
                 memo=s.memo,

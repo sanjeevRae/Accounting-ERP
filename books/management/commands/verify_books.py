@@ -113,7 +113,9 @@ def verify_tax(d, entries, at):
         before = row.get("prior_qty", 0)
         carry = round_ratio(before * row["price"], 1000)
         gross = (
-            round_ratio((before + row["qty"]) * row["price"], 1000) - carry - row.get("discount", 0)
+            round_ratio((before + row.get("billed_qty", row["qty"])) * row["price"], 1000)
+            - carry
+            - row.get("discount", 0)
         )
         local = round_ratio(gross * data.get("rate", 1000000), 1000000)
         rate = data["vat"] if row.get("taxable") else 0
@@ -190,6 +192,17 @@ class Command(BaseCommand):
                     )
                 if d.pk in reversed_ids:
                     continue
+                if d.kind == "staff_advance":
+                    expected["STAFF"] += d.data["principal"]
+                    check(
+                        sum(e.amount for e in entries if e.account.code == "STAFF")
+                        == d.data["principal"],
+                        at,
+                    )
+                if d.kind in ("wip_start", "wip_finish"):
+                    expected["WIP"] += (
+                        d.total if d.kind == "wip_start" else -(d.total - d.data["overhead"])
+                    )
                 if d.kind == "loan":
                     code = d.data["ledger"]
                     check(code.startswith("LN") and code not in loans, at)
@@ -285,6 +298,18 @@ class Command(BaseCommand):
             for code, net in gl.items():
                 if code.startswith("LN"):
                     check(-net == principal[code], f"company {c.pk}, loan principal {code}")
-            for code in ("1100", "2000", "1200", "1300", "2100", "2400", "1400", "1500", "1510"):
+            for code in (
+                "STAFF",
+                "WIP",
+                "1100",
+                "2000",
+                "1200",
+                "1300",
+                "2100",
+                "2400",
+                "1400",
+                "1500",
+                "1510",
+            ):
                 check(gl[code] == expected[code], f"company {c.pk}, account {code}")
             self.stdout.write(f"Company {c.pk}: {len(docs)} documents reconciled.")

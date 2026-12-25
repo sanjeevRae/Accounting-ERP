@@ -2,6 +2,8 @@
 
 **Decision — suitable for supervised staging with synthetic data. Commercial go-live is pending.** See [the full checklist](roadmap.md) for what is included and what remains.
 
+The [Control desk guide](control-desk.md) covers changes through migration 0016. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
+
 ## What was exercised
 
 Read the [operating guide](trading.md) for the new billing workspace and its limits. The test suite covers offline reconnection in an already open tab, browser print content, logo isolation, partial receipts on replay, stock traceability, payroll contributions and a full loan payoff. Printer hardware and native vendor databases require separate validation.
@@ -10,7 +12,7 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 80 tests per database engine on SQLite and PostgreSQL, including five Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
+| Functional tests | 92 tests per database engine on SQLite and PostgreSQL, including six Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
 | Term loans | Exercised fixed-payment and equal-principal schedules, date rounding, zero rates, controlled ledgers, concurrent settlement, reversals, isolation and projected cash flow. The browser also verifies that bank match confirmations are excluded from saved drafts. |
 | Migration and treasury | Tested conversion of synthetic Excel and Tally contact XML, preview, approval, rollback, retry, opening offsets, asset disposal, tax carry-forward, grouped matching, finance reports and mobile cutover. Real vendor exports need separate verification. |
 | Account books | Tested account isolation, running balances spanning pages, multiple banks, clearance by date, inclusive tax and notes, rate dates, fractional delivery rounding, write-offs and withholding recovery. The demo day book balanced and the VAT reconciliation difference was zero. |
@@ -28,7 +30,7 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 
 The following measurements predate the Finance desk. The current release adds schedule and review records to the workspace response. Repeat these measurements before sizing a production server.
 
-In the development environment with 214 sample documents, an unchanged state refresh dropped from 187,937 bytes to 16,107 bytes. The median of six local Django test-client requests dropped from 109.1 ms to 16.9 ms. A full first request still returned 176,665 bytes. These observations exclude network delay, browser rendering and production load.
+In an earlier build with 214 sample documents, an unchanged state refresh dropped from 187,937 bytes to 16,107 bytes. The median of six local Django test-client requests dropped from 109.1 ms to 16.9 ms. A full first request still returned 176,665 bytes. These observations exclude network delay, browser rendering and production load.
 
 In a short idle sample, the Gunicorn processes used about 150 MiB of summed RSS and the PostgreSQL processes about 74 MiB. Shared pages can appear multiple times. Each service used one CPU tick during its three-second interval. These are startup/idle observations on an empty deployment. They are insufficient for sizing a live customer workload.
 

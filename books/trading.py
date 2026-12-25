@@ -84,6 +84,81 @@ def price_rule(c, data):
     )
 
 
+def split_codes(product, text, qty):
+    parts = text.split(",")
+    require(len(parts) <= 200, "Use at most 200 batches or serials per line.")
+    split = {}
+    for value in parts:
+        code, sep, n = value.strip().upper().partition(":")
+        code = code.strip()
+        require(
+            0 < len(code) <= 60 and code not in split,
+            "Enter distinct batch or serial codes up to 60 characters.",
+        )
+        units = amount(n, 1000) if sep else (qty if len(parts) == 1 else 1000)
+        require(
+            units > 0 and (product.tracking != "serial" or units == 1000),
+            "Post one unit per serial number.",
+        )
+        split[code] = units
+    require(sum(split.values()) == qty, "Batch or serial quantities must equal the stock quantity.")
+    return split
+
+
+def allocations(c, doc, product, q, row):
+    text = field(row, "lot", 6000, False)
+    returning = doc.kind in ("credit", "debit")
+    if returning:
+        origin = c.document_set.get(pk=doc.data["against"])
+        available = {
+            m.lot.code: abs(m.quantity)
+            for m in origin.moves.filter(product=product).select_related("lot")
+        }
+        for code, units in Movement.objects.filter(
+            document__company=c,
+            document__kind=doc.kind,
+            document__data__against=origin.pk,
+            document__reversal__isnull=True,
+            product=product,
+        ).values_list("lot__code", "quantity"):
+            available[code] -= abs(units)
+        if len(available) == 1 and not text:
+            text = next(iter(available))
+    require(
+        doc.kind in ("purchase", "sale", "pos", "transfer", "scrap", "credit", "debit"),
+        "Use a tracked stock voucher.",
+    )
+    split = split_codes(product, text, abs(q))
+    for code, units in split.items():
+        if returning:
+            require(units <= available.get(code, 0), "Return exceeds the original batch or serial.")
+        lot = c.lot_set.filter(product=product, code=code).first()
+        if doc.kind == "purchase":
+            made = read_day(row["manufactured"]) if row.get("manufactured") else None
+            expiry = read_day(row["expiry"]) if row.get("expiry") else None
+            require(not made or made <= doc.day, "Manufacture date exceeds purchase date.")
+            require(not expiry or expiry >= doc.day, "Cannot purchase expired stock.")
+            if lot:
+                require(
+                    product.tracking != "serial"
+                    or not lot.movement_set.filter(
+                        document__kind="purchase", document__reversal__isnull=True
+                    ).exists(),
+                    "Serial number already purchased.",
+                )
+                require(
+                    (made, expiry) == (lot.manufactured, lot.expiry), "Existing batch dates differ."
+                )
+            else:
+                lot = Lot.objects.create(
+                    company=c, product=product, code=code, manufactured=made, expiry=expiry
+                )
+        require(lot, "Unknown batch or serial for this product.")
+        if doc.kind in ("sale", "pos"):
+            require(not lot.expiry or lot.expiry >= doc.day, "Cannot sell expired stock.")
+        yield lot, units if q > 0 else -units
+
+
 def tracked_movements(c, doc, moves, data, original):
     result = []
     rows = (
@@ -91,69 +166,59 @@ def tracked_movements(c, doc, moves, data, original):
         if doc.kind in ("sale", "pos", "purchase")
         else {}
     )
+    prior = iter(original.moves.select_related("lot").order_by("pk")) if original else None
     for product, q, value, *location in moves:
         warehouse = location[0] if location else doc.data["warehouse"]
-        lot = None
-        if product.tracking != "none":
-            if doc.kind == "reversal":
-                lot = original.moves.get(product=product, warehouse=warehouse).lot
-            elif doc.kind in ("credit", "debit"):
-                lot = c.document_set.get(pk=doc.data["against"]).moves.get(product=product).lot
-            else:
-                require(
-                    doc.kind in ("purchase", "sale", "pos", "transfer"),
-                    "Tracked stock requires a purchase, sale, transfer or return.",
-                )
-                row = rows.get(str(product.pk), data)
-                code = field(row, "lot", 60).upper()
-                require(len(code) <= 60, "Shorten the lot or serial number.")
-                lot = Lot.objects.filter(company=c, product=product, code=code).first()
-                if doc.kind == "purchase":
-                    made = read_day(row["manufactured"]) if row.get("manufactured") else None
-                    expiry = read_day(row["expiry"]) if row.get("expiry") else None
-                    require(not made or made <= doc.day, "Manufacture date exceeds purchase date.")
-                    require(not expiry or expiry >= doc.day, "Cannot purchase expired stock.")
-                    if lot:
-                        require(
-                            product.tracking != "serial"
-                            or not lot.movement_set.filter(
-                                document__kind="purchase", document__reversal__isnull=True
-                            ).exists(),
-                            "Serial number already purchased.",
-                        )
-                        require(
-                            (made, expiry) == (lot.manufactured, lot.expiry),
-                            "Existing batch dates differ.",
-                        )
-                    else:
-                        lot = Lot.objects.create(
-                            company=c, product=product, code=code, manufactured=made, expiry=expiry
-                        )
-                require(lot, "Unknown batch or serial for this product.")
-                if doc.kind in ("sale", "pos"):
-                    require(not lot.expiry or lot.expiry >= doc.day, "Cannot sell expired stock.")
-            require(lot, "Missing lot identity.")
-            if product.tracking == "serial":
-                require(abs(q) == 1000, "Post one unit per serial number.")
-                if q > 0 and doc.kind not in ("transfer", "reversal"):
-                    require(
-                        not lot.movement_set.aggregate(q=Sum("quantity"))["q"],
-                        "Serial already in stock.",
-                    )
-            if q < 0:
+        parts = [(None, q)]
+        if original:
+            parts = [(next(prior).lot, q)]
+        elif product.tracking != "none":
+            parts = list(allocations(c, doc, product, q, rows.get(str(product.pk), data)))
+        used = assigned = 0
+        for lot, units in parts:
+            if lot and units < 0:
                 available = (
                     lot.movement_set.filter(warehouse=warehouse).aggregate(q=Sum("quantity"))["q"]
                     or 0
                 )
-                require(available >= -q, "Insufficient stock in this batch or serial.")
+                require(available >= -units, "Insufficient stock in this batch or serial.")
+            if (
+                lot
+                and product.tracking == "serial"
+                and units > 0
+                and doc.kind not in ("transfer", "reversal")
+            ):
+                require(
+                    not lot.movement_set.aggregate(q=Sum("quantity"))["q"],
+                    "Serial already in stock.",
+                )
+            used += abs(units)
+            target = rounded(abs(value) * used, abs(q)) * (1 if value >= 0 else -1)
+            result.append(
+                Movement(
+                    document=doc,
+                    product=product,
+                    quantity=units,
+                    value=target - assigned,
+                    warehouse=warehouse,
+                    lot=lot,
+                )
+            )
+            assigned = target
+        if parts[0][0]:
             for line in doc.data.get("lines", []):
                 if line["product"] == product.pk:
-                    line.update(lot=lot.code, expiry=str(lot.expiry) if lot.expiry else "")
-        result.append(
-            Movement(
-                document=doc, product=product, quantity=q, value=value, warehouse=warehouse, lot=lot
-            )
-        )
+                    line.update(
+                        lot=", ".join(
+                            batch.code
+                            if len(parts) == 1 or product.tracking == "serial"
+                            else f"{batch.code}:{Decimal(abs(n)) / 1000}"
+                            for batch, n in parts
+                        ),
+                        expiry=", ".join(str(batch.expiry or "—") for batch, n in parts)
+                        if any(batch.expiry for batch, n in parts)
+                        else "",
+                    )
     if any(m.lot_id for m in result) and doc.data.get("lines"):
         doc.save(update_fields=["data"])
     Movement.objects.bulk_create(result)
@@ -185,6 +250,20 @@ def cheque(c, user, data):
         )
     else:
         item = fetch(Cheque, c, data.get("id"))
+        if item.status == "Deposited" and data.get("status") == "Bounced":
+            reversal = post(
+                c,
+                user,
+                "reversal",
+                dict(
+                    original=item.settlement_id,
+                    day=str(localdate()),
+                    memo="Dishonoured cheque " + item.number,
+                ),
+            )
+            item.status = "Bounced"
+            item.save(update_fields=["status"])
+            return f"Cheque {item.number} bounced · {reversal.number}", {"doc": reversal.pk}
         require(item.status == "Pending", "Cheque already processed.")
         item.status = field(data, "status", 16)
         require(item.status in ("Cancelled", "Bounced", "Deposited"), "Choose a cheque action.")

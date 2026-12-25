@@ -70,6 +70,8 @@ CHART = {
     },
 }
 CONTROL = {
+    "WIP",
+    "STAFF",
     "1400",
     "2400",
     "1500",
@@ -87,6 +89,10 @@ CONTROL = {
     "5000",
 }
 PREFIX = dict(
+    staff_advance="EMP",
+    wip_start="WIP",
+    wip_finish="FG",
+    scrap="SCR",
     loan="LN",
     loan_payment="LPM",
     writeoff="WO",
@@ -306,6 +312,14 @@ def project_share(c, data):
 
 
 def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approved=False):
+    from .inventory import (
+        apply_reservation,
+        issue_cost,
+        landed_cost,
+        record_job,
+        stock_terms,
+        work_in_progress,
+    )
     from .trading import discounted_rows, tender, tracked_movements
 
     require(kind in PREFIX, "Unknown voucher.")
@@ -354,8 +368,31 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             "Incorrect party type.",
         )
     from .adjustments import adjustments, extra_voucher
+    from .enterprise import advance, apply_tax
 
-    if kind == "writeoff":
+    if kind == "staff_advance":
+        total, entries, details = advance(c, accounts, data, cash, day)
+        info.update(details)
+    elif kind in ("wip_start", "wip_finish"):
+        require(
+            kind == "wip_finish" or (memo and len(memo) <= 120),
+            "Enter a job name up to 120 characters.",
+        )
+        total, moves, entries, details = work_in_progress(c, data, day, kind, warehouse, accounts)
+        info.update(details)
+    elif kind == "scrap":
+        from .adjustments import issue
+
+        q = amount(data.get("qty"), 1000)
+        p, total = issue(c, data.get("product"), q, day, warehouse)
+        reason = field(data, "reason", 12)
+        require(
+            reason in ("Damaged", "Expired", "Scrap") and memo, "Select reason and enter a note."
+        )
+        info.update(warehouse=warehouse, reason=reason)
+        entries = [("5800", total), ("1200", -total)]
+        moves = [(p, -q, -total)]
+    elif kind == "writeoff":
         bill = fetch(Document, c, data.get("invoice"))
         require(
             bill.kind in ("sale", "purchase") and not hasattr(bill, "reversal") and bill.day <= day,
@@ -489,6 +526,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                 require(net > 0, "Net amount must be at least one paisa.")
             total += net + vat
             tax += vat
+            q, terms = stock_terms(p, row, kind, q, net, vat)
             info["lines"].append(
                 dict(
                     product=p.pk,
@@ -501,6 +539,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                     tax=vat,
                     taxable=p.taxable,
                     zero_rated=p.zero_rated,
+                    **terms,
                     **({"prior_qty": row["prior_qty"]} if order else {}),
                 )
             )
@@ -516,10 +555,11 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                     moves.append((p, q, net))
                 else:
                     require(units >= q, f"Insufficient stock for {p.name}.")
-                    cost = rounded(value * q, units)
+                    cost = issue_cost(p, warehouse, units, value, q)
                     entries.extend([("5000", cost), ("1200", -cost)])
                     moves.append((p, -q, -cost))
         if purchase:
+            landed_cost(c, data, info, moves, entries)
             entries.extend([("1300", tax), ("2000", -total)])
         elif kind != "quote":
             entries.append(("2100", -tax))
@@ -556,7 +596,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             require(0 < value <= remaining(bill), "Allocation exceeds balance or is zero.")
             total += value
             allocations.append((bill, value))
-        tds = withholding(data, total, info)
+        tds = withholding(apply_tax(c, day, kind, data, info, total), total, info)
         require(tds < total, "Withholding must be less than the amount settled.")
         actual = total - tds
         if data.get("actual") not in (None, ""):
@@ -661,7 +701,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                     net=base,
                     reference=field(data, "reference", 60),
                 )
-        tds = withholding(data, base, info)
+        tds = withholding(apply_tax(c, day, kind, data, info, base), base, info)
         require(tds < total, "Withholding must be less than the amount.")
         info["tds"] = tds
         entries = [(code, base), ("1300", tax), (cash, tds - total), ("2200", -tds)]
@@ -682,6 +722,16 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
             "Resolve pending cheques first.",
         )
         c.cheque_set.filter(settlement=original).update(status="Reversed")
+        if original.kind == "staff_advance":
+            require(
+                not c.document_set.filter(
+                    kind="staff_advance",
+                    data__employee=original.data["employee"],
+                    pk__gt=original.pk,
+                    reversal__isnull=True,
+                ).exists(),
+                "Reverse later employee transactions first.",
+            )
         require(original.kind != "year_end", "A fiscal closing cannot be reversed.")
         if original.kind in ("loan", "loan_payment"):
             from .loans import check_reversal
@@ -777,7 +827,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                 ).exists(),
                 "Reverse later depreciation first.",
             )
-        for m in original.moves.select_related("product"):
+        for m in original.moves.select_related("product").order_by("pk"):
             units, value = stock(m.product, day, m.warehouse)
             require(
                 not m.product.movement_set.filter(
@@ -810,7 +860,17 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         kind = "sale" if party.kind == "customer" else "purchase"
         prefix = PREFIX[kind]
     number = f"{prefix}-{c.document_set.filter(kind=kind).count() + 1:05d}"
+    if kind == "journal" and data.get("series"):
+        from .models import Series
+
+        series = fetch(Series, c, data["series"])
+        number = f"J-{series.prefix}-{series.next_number:05d}"
+        info.update(series=series.name)
+        series.next_number += 1
+        series.save(update_fields=["next_number"])
     if kind in ("sale", "pos", "quote", "credit"):
+        if c.preferences.get("bilingual"):
+            info["bilingual"] = True
         layout = c.billlayout_set.last()
         if layout:
             info["layout"] = dict(
@@ -840,6 +900,10 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
     Entry.objects.bulk_create(
         [Entry(document=doc, account=accounts[k], amount=v) for k, v in entries if v]
     )
+    if kind in ("wip_start", "wip_finish", "reversal"):
+        record_job(c, doc)
+    if moves or data.get("reservation"):
+        apply_reservation(c, doc, data, moves)
     if moves:
         tracked_movements(c, doc, moves, data, original)
     Allocation.objects.bulk_create(
@@ -858,6 +922,8 @@ def execute(user, cid, data):
 
         require(data.get("queued_scope") == scope(member), "Sign in with the original account.")
     action = field(data, "action", 24)
+    if member.access.get("requests_only"):
+        require(action == "request_goods", "Your access is limited to purchase requests.")
     require(role in ("Owner", "Accountant"), "Read-only account.")
     key = UUID(field(data, "key", 36))
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -871,6 +937,8 @@ def execute(user, cid, data):
 
     if action in (
         "writeoff",
+        "scrap",
+        "staff_advance",
         "settings",
         "import_commit",
         "lock",
@@ -885,7 +953,15 @@ def execute(user, cid, data):
         "count",
     ):
         require(role == "Owner", "Only the owner can change these settings.")
-    if action == "bill_layout":
+    from .enterprise import actions, enterprise
+
+    if action in actions:
+        message, result = enterprise(c, member, data)
+    elif action in ("reserve", "release_stock"):
+        from .inventory import reserve
+
+        message = reserve(c, data)
+    elif action == "bill_layout":
         from .trading import save_layout
 
         require(role == "Owner", "Only owners change bill layout.")
@@ -895,6 +971,11 @@ def execute(user, cid, data):
 
         require(role == "Owner", "Only owners manage attendance.")
         message = attendance(c, data)
+    elif action == "history_undo":
+        from .history import undo
+
+        require(role == "Owner", "Only owners may reverse imports.")
+        message, result = undo(c, user, data)
     elif action == "history_commit":
         from .history import commit
 
@@ -961,6 +1042,7 @@ def execute(user, cid, data):
         if role == "Remove":
             Membership.objects.filter(user=member, company=c).delete()
         else:
+            require(not member.portal_set.exists(), "Portal logins cannot access company books.")
             Membership.objects.update_or_create(user=member, company=c, defaults={"role": role})
         message = f"{name} access → {role}"
     elif action == "budget":
@@ -1000,7 +1082,10 @@ def execute(user, cid, data):
             tracking == "none" or (tracking in ("batch", "serial") and data.get("stock") == "yes"),
             "Tracking requires a stock item.",
         )
+        from .inventory import attributes
+
         p = Product.objects.create(
+            **attributes(data),
             tracking=tracking,
             company=c,
             name=field(data, "name", 120),
@@ -1074,7 +1159,8 @@ def execute(user, cid, data):
                 "Only the owner can reverse a controlled journal or migration.",
             )
             require(
-                role == "Owner" or doc.reversal_of.kind not in ("payroll", "writeoff"),
+                role == "Owner"
+                or doc.reversal_of.kind not in ("payroll", "writeoff", "scrap", "staff_advance"),
                 "Payroll and write-offs require owner access.",
             )
         result["doc"] = doc.pk

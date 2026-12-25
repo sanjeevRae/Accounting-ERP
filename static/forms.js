@@ -68,6 +68,8 @@ const vatFor = (day) =>
 const memoField = (optional) =>
   `<div class="full">${input("memo", optional ? "Notes (optional)" : "Description", "", "text", "maxlength=350", optional)}</div>`;
 const controls = [
+  "WIP",
+  "STAFF",
   "1400",
   "2400",
   "1500",
@@ -108,6 +110,7 @@ function auth(mode = "login") {
  </form>${company ? button("Sign out", "logout", "", "link") : S.registration === false ? "" : button(register ? "Already registered? Sign in" : "Create an account", "auth:" + (register ? "login" : "register"), "", "link")}</article></div>`;
 }
 function form(kind, id) {
+  if (Object.hasOwn(controlForms, kind)) return controlForm(kind, id);
   if (kind === "bill_layout") return layoutForm();
   if (["price_rule", "cheque", "cheque_action"].includes(kind))
     return tradeForm(kind, id);
@@ -154,6 +157,10 @@ function form(kind, id) {
         .filter(
           ([k]) =>
             ![
+              "scrap",
+              "staff_advance",
+              "wip_start",
+              "wip_finish",
               "reversal",
               "year_end",
               "writeoff",
@@ -216,6 +223,44 @@ function form(kind, id) {
           "date",
         );
       body += warehouseField();
+      if (kind === "purchase")
+        body +=
+          input(
+            "landed",
+            "Capitalize booked freight or customs (NPR)",
+            0,
+            "number",
+            "",
+            true,
+          ) +
+          select(
+            "landed_account",
+            "Expense to reclassify",
+            accounts("Expense"),
+            "5600",
+            "",
+          );
+      if (["sale", "pos"].includes(kind) && S.holds.length)
+        body += select(
+          "reservation",
+          "Fulfill reservation",
+          [
+            ["0", "None"],
+            ...S.holds.map((r) => [
+              r.id,
+              "#" +
+                r.id +
+                " · " +
+                S.p[r.party_id].name +
+                " · " +
+                S.i[r.product_id].sku +
+                " × " +
+                r.quantity / 1000,
+            ]),
+          ],
+          "0",
+          "",
+        );
       body += pricingField(original?.data.pricing);
       body += select(
         "currency",
@@ -277,6 +322,15 @@ function form(kind, id) {
     body =
       todayField() +
       memoField(false) +
+      (S.series.length
+        ? optionalSelect(
+            "series",
+            "Voucher series",
+            S.series.map((s) => [s.id, s.name + " · " + s.prefix]),
+            "Standard",
+          )
+        : "") +
+      button("Paste spreadsheet", "pasteJournal", "clipboard") +
       '<div class="full"><div id="lines"></div>' +
       button("Add line", "add", "plus", "link") +
       '</div><div class="full summary"></div>';
@@ -438,7 +492,8 @@ function form(kind, id) {
         "none",
         "",
       ) +
-      input("reorder", "Low stock threshold", 0, "number");
+      input("reorder", "Low stock threshold", 0, "number") +
+      stockPolicy();
   } else if (kind === "clear") {
     const e = S.entries.find((e) => e.id == id);
     body =
@@ -482,6 +537,23 @@ function form(kind, id) {
     ].includes(kind)
   )
     body += projectField();
+  if (["receipt", "payment", "expense", "asset", "payroll"].includes(kind)) {
+    const rules = S.policies.filter(
+      (p) =>
+        p.rules.category === (kind === "payroll" ? "Salary" : "Withholding"),
+    );
+    if (rules.length)
+      body +=
+        optionalSelect(
+          "tax_policy",
+          "Tax rule",
+          rules.map((p) => [p.id, p.name + " · " + p.effective]),
+          "Manual",
+        ) +
+        (kind === "payroll"
+          ? input("annual_deduction", "Annual deductions (NPR)", 0, "number")
+          : "");
+  }
   if (S.projects.length > 1 && ["expense", "journal"].includes(kind))
     body +=
       select(
@@ -528,7 +600,9 @@ function allocations(id) {
   calculate();
 }
 function addLine(r) {
-  if (["recipe", "produce", "order"].includes($("form").dataset.type))
+  if (
+    ["recipe", "produce", "wip_start", "order"].includes($("form").dataset.type)
+  )
     return addMaterial($("form").dataset.type);
   const journal = $("form").dataset.type === "journal";
   const fields = journal
@@ -544,7 +618,7 @@ function addLine(r) {
       input(
         "qty",
         "Quantity",
-        r ? r.qty / 1000 : 1,
+        r ? (r.billed_qty ?? r.qty) / 1000 : 1,
         "number",
         'data-qty="true"',
       ) +
@@ -554,7 +628,12 @@ function addLine(r) {
     "beforeend",
     `<div class="line ${journal ? "journal" : ""}">${fields}${button("", "remove", "trash-2", "bare")}</div>`,
   );
-  trackingInputs($("#lines").lastElementChild);
+  const line = $("#lines").lastElementChild;
+  trackingInputs(line);
+  if (r?.pack && line.querySelector("[name=pack]"))
+    line.querySelector("[name=pack]").value = r.pack;
+  if (r?.bonus && line.querySelector("[name=promotion]"))
+    line.querySelector("[name=promotion]").value = "yes";
   $$("[data-qty]").forEach((t) => (t.step = "0.001"));
   calculate();
   icons();
@@ -640,9 +719,27 @@ function calculate() {
           type === "expense" && value("pricing") !== "none",
         );
         const base = value("tds_base") ? scaled(value("tds_base")) : net;
-        const tds = value("tds_rate")
+        let tds = value("tds_rate")
           ? round(base * scaled(value("tds_rate")), 10000n)
           : scaled(value("tds"));
+        if (value("tax_policy")) {
+          const rule = S.policies.find(
+            (r) => r.id == value("tax_policy"),
+          ).rules;
+          const taxable =
+            type === "payroll"
+              ? 12n * net - scaled(value("annual_deduction"))
+              : base;
+          let floor = 0n,
+            tax = 0n;
+          for (const [cap, rate] of rule.bands) {
+            if (floor >= taxable) break;
+            const top = cap && BigInt(cap) < taxable ? BigInt(cap) : taxable;
+            tax += (top - floor) * BigInt(rate);
+            floor = top;
+          }
+          tds = round(tax, type === "payroll" ? 120000n : 10000n);
+        }
         const deductions =
           type === "payroll"
             ? ["SSF", "PF", "CIT"].reduce(
@@ -711,6 +808,13 @@ document.addEventListener("input", (e) => {
       t.form,
       S.i[t.value],
     );
+  if (t.name === "pack" && t.form.dataset.type !== "purchase") {
+    const l = t.closest(".line"),
+      p = S.i[l.querySelector("[name=product]").value];
+    l.querySelector("[name=price]").value = (
+      suggestedRate(t.form, p) * (p.units[t.value] || 1)
+    ).toFixed(2);
+  }
   if (t.name === "product" && t.closest("#lines"))
     trackingInputs(t.closest(".line"));
   if (
@@ -720,10 +824,11 @@ document.addEventListener("input", (e) => {
   ) {
     for (const el of $$("#lines [name=product]"))
       if (el.value)
-        el.closest(".line").querySelector("[name=price]").value = suggestedRate(
-          t.form,
-          S.i[el.value],
-        );
+        el.closest(".line").querySelector("[name=price]").value =
+          suggestedRate(t.form, S.i[el.value]) *
+          (S.i[el.value].units[
+            el.closest(".line").querySelector("[name=pack]")?.value
+          ] || 1);
   }
   if (
     t.name === "party" &&

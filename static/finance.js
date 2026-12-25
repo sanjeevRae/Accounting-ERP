@@ -343,7 +343,7 @@ function financeView() {
       documents(S.docs.filter((d) => d.kind === "journal"));
   } else if (tab === "Schedules") {
     intro =
-      "Spread prepaid costs or deferred revenue over months. Owners post each installment when due.";
+      "Spread prepaid costs or deferred revenue over months. Owners can post manually or enable the daily job.";
     actions = owner ? create("schedule", "New schedule") : "";
     body = table(
       [
@@ -357,7 +357,8 @@ function financeView() {
       ],
       S.schedules.map((s) => [
         "",
-        esc(s.memo),
+        esc(s.memo) +
+          (s.automatic && !s.stopped && s.due ? badge("Auto", "blue") : ""),
         s.debit + " → " + s.credit,
         s.posted + " / " + s.months,
         money(s.remaining),
@@ -514,7 +515,7 @@ function financeView() {
 
 function financeDialog(kind, body, submit, wide = false) {
   show(
-    financeTitles[kind] || "Fiscal year close",
+    financeTitles[kind] || controlForms[kind] || "Fiscal year close",
     `<form data-type="${kind}"><div class="fields">${body}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
     wide,
   );
@@ -675,6 +676,7 @@ function financeForm(kind, id) {
       note(
         "Enter the full amount across all months. For prepaid rent, debit Rent and credit your prepaid asset account. For deferred sales, debit your deferral liability and credit income. Record the original payment separately.",
       ) +
+      select("automatic", "Post automatically when due", yn, "no", "") +
       input("start", "First posting date", S.today, "date") +
       input("months", "Monthly installments", 12, "number", "max=120") +
       select("debit", "Debit", accounts()) +
