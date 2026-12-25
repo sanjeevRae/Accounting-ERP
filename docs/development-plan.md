@@ -8,11 +8,11 @@ This release targets a supervised pilot. Use a separate company with synthetic r
 | Audit | Repeatable samples, materiality, duplicate indicators, findings, independent period decisions and linked workpapers | Independent review of sampling, privacy, retention and assurance procedures |
 | Nepal | VAT and TDS movement checks, withholding slips, BS or AD salary periods, dated SSF, PF and CIT terms | Local professional validation of tax treatments, contribution rules and statutory outputs |
 | Operations | Reconciled drawer transfers, operator sales and commission estimates, supplier activity and saved branch eliminations | Live printers, barcode hardware, bank and payment connections, offline cold start and intercompany matching |
-| Usability | Period shortcut, restored filters, drill-down, monthly and fiscal ranges, CSV and Excel | Timed user trials and full workspace pagination on large books |
+| Usability | Period shortcut, restored filters, drill-down, monthly and fiscal ranges, CSV and Excel | Timed user trials and full posting workspace pagination beyond Quick ledger |
 | Security | Per-accountant restrictions, threshold approvals, event-linked evidence and console MFA recovery | Independent security review, off-site retention, live monitoring and disaster recovery |
 | Validation | Synthetic fiscal year, database, browser, concurrency, upgrade, backup and volume exercises | Customer exports, parallel close, failover and VPS resource tests |
 
-See the [release evidence](release.md), [remaining engineering work](roadmap.md) and [deployment runbook](vps.md).
+See [production readiness](essentials.md), the [release evidence](release.md), [remaining engineering work](roadmap.md) and [deployment runbook](vps.md).
 
 ## Month end
 

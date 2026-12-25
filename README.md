@@ -4,6 +4,8 @@ Khata is a Nepal-focused accounting and operations pilot. It uses Django 5.2, SQ
 
 Use **Period review** for reconciliations, audit samples, balance confirmations, tax checks and independent sign-off. Follow the [month-end guide](docs/development-plan.md) for setup, review and recovery.
 
+For large books, open **Dashboard → Quick ledger**. For department access, source balance comparisons, migration rehearsals and deployment checks see [Production readiness](docs/essentials.md).
+
 Open **Review desk** to check vouchers and export Excel workpapers. Use **Settings → Manage access** for Auditor and Cashier roles. See the [role guide](docs/review-desk.md).
 
 Open **Billing** for POS, credit invoices, price lists, cheque processing, expiry and reorder reports. See the [billing, inventory, payroll and finance guide](docs/trading.md) and [historical import instructions](docs/migration.md#historical-vouchers).

@@ -382,8 +382,14 @@ def finance(c, user, role, action, data):
         flag = data.get("review")
         require(flag in ("yes", "no"), "Choose a policy.")
         require(
-            flag == "no" or c.membership_set.filter(role="Accountant").exists(),
-            "Add an accountant to provide a second reviewer first.",
+            flag == "no"
+            or any(
+                not access.get("requests_only") and "journal_review" not in access.get("denied", [])
+                for access in c.membership_set.filter(
+                    role="Accountant", user__is_active=True
+                ).values_list("access", flat=True)
+            ),
+            "Add an accountant authorized to approve journals first.",
         )
         threshold = (
             amount(data["second_review"])

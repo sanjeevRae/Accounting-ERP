@@ -1,0 +1,14 @@
+metric,npr
+output_vat,26
+input_vat,0
+tds_withheld,0
+tds_received,0
+salary_gross,0
+salary_tds,0
+salary_net,0
+ssf_employee,0
+ssf_employer,0
+pf_employee,0
+pf_employer,0
+cit_employee,0
+cit_employer,0

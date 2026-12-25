@@ -9,6 +9,92 @@ from playwright.sync_api import expect, sync_playwright
 
 @override_settings(DEMO=False, PRODUCTION=False)
 class BrowserTests(StaticLiveServerTestCase):
+    def test_quick_ledger_and_department(self):
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+        from django.utils.timezone import localdate
+
+        from .engine import create_company, execute
+        from .models import Project
+        from .validation import CONTROL_KEYS
+
+        password = "Example-Private-428!"
+        owner, staff = [
+            User.objects.create_user(n, password=password) for n in ("manager", "staff")
+        ]
+        c = create_company(owner, dict(name="HQ"))
+
+        def post(action, **kw):
+            return execute(
+                owner, c.pk, dict(action=action, key=str(uuid4()), day=str(localdate()), **kw)
+            )
+
+        post("member", username="staff", role="Department")
+        project = Project.objects.create(company=c, name="Front desk", budget=0)
+        post("expense", cash="1010", amount=100, account="5300", memo="Rent", project=project.pk)
+        post("expense", cash="1010", amount=3, account="5300", memo="Confidential")
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            errors = []
+            for user in (owner, staff):
+                page = browser.new_page()
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.set_default_timeout(10000)
+                page.goto(self.live_server_url)
+
+                def click(k):
+                    page.locator(f'[data-go="{k}"]:visible').first.click()
+
+                page.fill("[name=username]", user.username)
+                page.fill("[name=password]", password)
+                page.locator("form button.primary").click()
+                if user == owner:
+                    click("controls")
+                    click("tab:Access")
+                    click("new:permissions:")
+                    page.select_option("form [name=username]", "staff")
+                    page.select_option("[name=requests_only]", "department")
+                    page.fill("[name=department]", "Retail")
+                    page.check("#projectScope input")
+                    page.locator("form button.primary").click()
+                    page.locator("#modal").wait_for(state="hidden")
+                    click("periods")
+                    click("tab:Tax")
+                    click("compareClose")
+                    controls = "metric,npr\n" + "".join(k + ",0\n" for k in CONTROL_KEYS)
+                    for id, txt in [
+                        ("trial", "code,debit,credit\n1010,,103\n5300,103,\n"),
+                        ("controls", controls),
+                    ]:
+                        page.set_input_files(
+                            "#" + id + "File",
+                            dict(name=id + ".csv", mimeType="text/csv", buffer=txt.encode()),
+                        )
+                    click("runComparison")
+                    expect(page.locator("#comparison")).to_contain_text("All figures match")
+                    click("close")
+                    click("dashboard")
+                    click("deskView:ledger")
+                else:
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    expect(page.locator("h1")).to_have_text("Department ledger")
+                    expect(page.locator(".scopeNote")).to_contain_text("Front desk")
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+                expect(page.locator("#quickBody")).to_contain_text(
+                    "103.00" if user == owner else "100.00"
+                )
+                click("quickAccount:0")
+                expect(page.locator("#quickBody tbody tr")).to_have_count(2 if user == owner else 1)
+                click("quickBack")
+                expect(page.locator("#quickBody")).to_contain_text("Accounts with postings")
+                if user == staff:
+                    click("deskView:requests")
+                    expect(page.locator("h1")).to_have_text("Purchase requests")
+                page.close()
+            self.assertFalse(errors)
+            browser.close()
+
     def test_period_center(self):
         from uuid import uuid4
 

@@ -438,7 +438,9 @@ def commit(company, user, data):
     if plan.vouchers and company.review_journals:
         pk = signer(data.get("approval"), plan.digest)
         reviewer = (
-            company.membership_set.filter(pk=pk, role="Accountant").exclude(user=user).first()
+            company.membership_set.filter(pk=pk, role="Accountant", user__is_active=True)
+            .exclude(user=user)
+            .first()
         )
         require(
             reviewer and not reviewer.access.get("requests_only"),

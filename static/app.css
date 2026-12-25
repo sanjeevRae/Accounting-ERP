@@ -1703,7 +1703,8 @@ button.bsButton {
   color: var(--ink);
   font-weight: 550;
 }
-#postingRights .restrictAction {
+#postingRights .restrictAction,
+#projectScope .restrictAction {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1716,4 +1717,30 @@ button.bsButton {
 }
 #periodBody {
   overflow: hidden;
+}
+
+.ledgerPage {
+  max-width: 1200px;
+  margin: auto;
+  padding: clamp(12px, 3vw, 40px);
+}
+.ledgerPage .heading {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ledgerPage .bar {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ledgerPage .scopeNote {
+  color: var(--ink);
+  padding: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.ledgerPage .scroll {
+  max-height: 65vh;
+}
+.ledgerPage .scroll th {
+  position: sticky;
+  top: 0;
 }

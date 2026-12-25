@@ -101,10 +101,14 @@ def verify_periods(company):
             )
 
 
-def verify_bank(company, docs):
+def verify_bank(company):
+    from books.models import Entry
+
     where = f"company {company.pk}, bank matching"
     groups = {}
-    for row in company.statement_set.select_related("entry__account", "entry__document"):
+    for row in company.statement_set.select_related("entry__account", "entry__document").iterator(
+        chunk_size=250
+    ):
         if row.entry_id:
             e = row.entry
             check(
@@ -121,20 +125,22 @@ def verify_bank(company, docs):
             group = groups.setdefault(row.match_group, [row.bank, row.day, 0])
             check(group[:2] == [row.bank, row.day] and group[2] * row.amount >= 0, where)
             group[2] += row.amount
-    for d in docs:
-        for e in d.entries.all():
-            if e.match_group:
-                group = groups.get(e.match_group)
-                check(
-                    group
-                    and group[:2] == [e.account.code, e.cleared]
-                    and e.account.book == "bank"
-                    and d.day <= e.cleared
-                    and group[2] * e.amount > 0
-                    and abs(group[2]) >= abs(e.amount),
-                    where,
-                )
-                group[2] -= e.amount
+    matched = Entry.objects.filter(
+        document__company=company, match_group__isnull=False
+    ).select_related("account", "document")
+    for e in matched.iterator(chunk_size=250):
+        d = e.document
+        group = groups.get(e.match_group)
+        check(
+            group
+            and group[:2] == [e.account.code, e.cleared]
+            and e.account.book == "bank"
+            and d.day <= e.cleared
+            and group[2] * e.amount > 0
+            and abs(group[2]) >= abs(e.amount),
+            where,
+        )
+        group[2] -= e.amount
     check(all(total == 0 for _, _, total in groups.values()), where)
 
 
@@ -224,26 +230,37 @@ def verify_tax(d, entries, at):
 class Command(BaseCommand):
     help = "Reconcile journal balances, party controls, stock and VAT across every company."
 
+    def add_arguments(self, parser):
+        parser.add_argument("--company", type=int)
+
     @transaction.atomic
-    def handle(self, **kwargs):
-        for c in Company.objects.select_for_update():
-            docs = list(
+    def handle(self, company=None, **kwargs):
+        companies = Company.objects.select_for_update().order_by("id")
+        if company is not None:
+            companies = companies.filter(pk=company)
+            check(companies.exists(), "unknown company")
+        for c in companies:
+            docs = (
                 c.document_set.prefetch_related(
                     "entries__account", "moves__product", "moves__lot", "allocations__invoice"
                 )
                 .select_related("party")
                 .order_by("day", "id")
             )
-            reversed_ids = {d.reversal_of_id for d in docs if d.reversal_of_id}
+            reversed_ids = set(
+                c.document_set.filter(reversal_of__isnull=False).values_list(
+                    "reversal_of_id", flat=True
+                )
+            )
             notes = {}
             loans = {}
             agreements = {}
             principal = Counter()
             installments = Counter()
-            verify_bank(c, docs)
+            verify_bank(c)
             verify_reviews(c)
             verify_periods(c)
-            assets = {d.pk: d for d in docs if d.kind == "asset"}
+            assets = c.document_set.filter(kind="asset").in_bulk()
             drawers = Counter()
             gl = Counter()
             expected = Counter()
@@ -252,7 +269,9 @@ class Command(BaseCommand):
             values = Counter()
             lots = Counter()
             serials = Counter()
-            for d in docs:
+            count = 0
+            for d in docs.iterator(chunk_size=250):
+                count += 1
                 at = f"company {c.pk}, {d.number}"
                 check(not d.party_id or d.party.company_id == c.pk, at)
                 entries = list(d.entries.all())
@@ -503,14 +522,19 @@ class Command(BaseCommand):
                         check(a.invoice.company_id == c.id and a.invoice.party_id == d.party_id, at)
                         outstanding[a.invoice_id] -= a.amount
                         check(outstanding[a.invoice_id] >= 0, at)
-            for d in docs:
-                if d.kind == "advance":
-                    if d.party.kind == "customer":
-                        expected["2400"] -= outstanding[d.id]
+            controls = c.document_set.filter(kind__in=["advance", "sale", "purchase"]).values_list(
+                "pk", "kind", "party__kind"
+            )
+            for pk, kind, party in controls.iterator():
+                if kind == "advance":
+                    if party == "customer":
+                        expected["2400"] -= outstanding[pk]
                     else:
-                        expected["1400"] += outstanding[d.id]
-            expected["1100"] = sum(outstanding[d.pk] for d in docs if d.kind == "sale")
-            expected["2000"] = -sum(outstanding[d.pk] for d in docs if d.kind == "purchase")
+                        expected["1400"] += outstanding[pk]
+                elif kind == "sale":
+                    expected["1100"] += outstanding[pk]
+                else:
+                    expected["2000"] -= outstanding[pk]
             expected["1200"] = sum(values.values())
             for code, net in gl.items():
                 if code.startswith("LN"):
@@ -543,4 +567,4 @@ class Command(BaseCommand):
                         f"company {c.pk}, register {shift.pk}",
                     )
             check(not drawers, f"company {c.pk}, missing register")
-            self.stdout.write(f"Company {c.pk}: {len(docs)} documents reconciled.")
+            self.stdout.write(f"Company {c.pk}: {count} documents reconciled.")

@@ -122,7 +122,26 @@ def state(request, data):
         return result
     recent = max(memberships, key=lambda x: x.visited.timestamp() if x.visited else 0)
     m = next((m for m in memberships if m.company_id == request.session.get("cid")), recent)
-    if m.access.get("requests_only"):
+    from .ledger_view import AUTO_AFTER, desk
+
+    view = data.get("view")
+    limited = m.access.get("requests_only")
+    if (limited and m.access.get("ledger_projects") and view != "requests") or (
+        not limited
+        and m.role != "Cashier"
+        and (
+            view == "ledger"
+            or (
+                view == "auto"
+                and not data.get("scope")
+                and not m.draft_set.exists()
+                and m.company.document_set.all()[AUTO_AFTER : AUTO_AFTER + 1].exists()
+            )
+        )
+    ):
+        result.update(ledgerDesk=desk(m))
+        return result
+    if limited:
         c = m.company
         department = m.access.get("department", "")
         items = c.product_set.order_by("sku").values("id", "name", "sku", "unit")
@@ -132,6 +151,7 @@ def state(request, data):
                 cid=c.pk,
                 name=c.name,
                 department=department,
+                ledger=bool(m.access.get("ledger_projects")),
                 items=list(items),
                 requests=list(requests.values("id", "status", "decision", "details")[:100]),
             )
@@ -448,6 +468,22 @@ def api(request):
                 authorized(request, enrolling=action in ("begin_mfa", "confirm_mfa")),
                 "Session expired. Reload to sign in.",
             )
+            if action == "compare_close":
+                from .validation import compare
+
+                m = (
+                    book_memberships(request.user)
+                    .select_related("company")
+                    .get(company_id=data["cid"], role="Owner")
+                )
+                return JsonResponse(compare(m.company, data))
+            if action == "ledger_page":
+                from .ledger_view import ledger
+
+                membership = request.user.membership_set.select_related("company").get(
+                    company_id=data["cid"]
+                )
+                return JsonResponse(ledger(membership, data))
             if action == "leave":
                 from .enterprise import leave
 

@@ -2,6 +2,13 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Essential upgrades
+
+- [x] Add project-scoped, read-only department ledgers, bounded pages, verification in batches and tests for revoked access.
+- [x] Add CSV comparison of trial balances, VAT, TDS and salaries. Validate import rehearsals against external balances and voucher counts without committing.
+- [x] Add mandatory MFA to new generated configurations, security deployment checks, a remote backup requirement for the nightly job and scheduled encrypted restore drills.
+- [ ] Complete [independent reviews and live checks](essentials.md) before production.
+
 ## Period review and payroll
 
 - [x] Add twelve closing checks, review indicators, samples, materiality, confirmations, independent sign-off and event-linked evidence.
@@ -135,4 +142,4 @@ The pilot delivers selected workflows across the requested modules. These accept
 | Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |
 | Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and correction of openings with later activity |
 | Analysis | Cost classification beyond COGS for break-even, operating-only cash burn and comparisons across heterogeneous charts |
-| Security | Department-level ledger isolation, live login alert verification, production monitoring, off-site and point-in-time recovery, failover, independent security and capacity reviews |
+| Security | Department-specific posting approvals, live login alert verification, production monitoring, off-site and point-in-time recovery, failover, independent security and capacity reviews |

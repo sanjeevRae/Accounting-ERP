@@ -2,6 +2,8 @@
 
 Start with an NPR opening, voucher history, or both in sequence. Try the [practice files](import-examples/README.md) in a fresh company. Use a private staging company and synthetic or approved test data first. Keep the source system, original exports, backup and audit reports available for prior-period enquiries. A spreadsheet exported by another ERP can be mapped in the wizard. See [historical vouchers](#historical-vouchers) for the separate CSV workflow. Proprietary database files, native vendor invoice sequences and foreign-currency open items need separate work.
 
+To test a redacted export against independent closing balances on an isolated staging database, follow the [rehearsal instructions](essentials.md#rehearse-migration).
+
 ## Before the first import
 
 1. Back up the installation. Install the pinned requirements, apply Django migrations through 0021 and deploy the updated static files together. Use the [VPS guide](vps.md) for production packaging.

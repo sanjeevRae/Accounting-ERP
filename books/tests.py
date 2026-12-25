@@ -2373,6 +2373,235 @@ class PostingTests(TestCase):
         self.assertTrue(device.revoked)
         self.assertIn("Ticket 42", self.c.event_set.latest("pk").message)
 
+    def test_essential_department_and_paging(self):
+        from .ledger_view import LIMIT
+        from .models import Project
+
+        limited = User.objects.create_user("department")
+        self.do("member", username=limited.username, role="Department")
+        self.client.force_login(limited)
+
+        def read(action, **data):
+            return self.client.post(
+                "/api/",
+                dict(action=action, cid=self.c.pk, start=self.day, end=self.day, **data),
+                content_type="application/json",
+            )
+
+        self.assertEqual(read("ledger_page").status_code, 400)
+        a, b = [
+            Project.objects.create(company=self.c, name=name, budget=0)
+            for name in ("Retail", "Private")
+        ]
+        outside = Project.objects.create(
+            company=create_company(self.user, dict(name="Elsewhere")), name="Other", budget=0
+        )
+
+        def grant(ids):
+            self.do(
+                "permissions",
+                username="department",
+                department="Shop",
+                requests_only="department",
+                ledger_projects=ids,
+            )
+
+        for ids in [[], [outside.pk], [a.pk, a.pk]]:
+            with self.assertRaises(ValueError):
+                grant(ids)
+        grant([a.pk])
+        with self.assertRaisesRegex(ValueError, "authorized"):
+            self.do("journal_policy", review="yes")
+        for n in range(LIMIT + 1):
+            self.do("expense", account="5300", memo="No narrative", amount=10, project=a.pk)
+        self.do("expense", account="5300", memo="Restricted", amount=992, project=b.pk)
+        self.do(
+            "expense",
+            account="5300",
+            memo="Split",
+            amount=33,
+            project=a.pk,
+            second_project=b.pk,
+            second_percent=25,
+        )
+        self.do("expense", account="5300", memo="Unassigned", amount=999)
+        state = read("state", view="full").json()
+        self.assertNotIn("docs", state)
+        self.assertEqual(state["ledgerDesk"]["projects"], ["Retail"])
+        self.assertFalse(read("portfolio").json()["rows"])
+        self.assertEqual(read("combined", branches=[self.c.pk]).status_code, 400)
+        for action in (
+            "period_summary",
+            "audit",
+            "compare_close",
+            "review_desk",
+            "history",
+            "account_book",
+            "import_schema",
+        ):
+            self.assertEqual(read(action).status_code, 400, action)
+        for url in ("vouchers", "workpapers"):
+            self.assertEqual(
+                self.client.get(
+                    f"/api/v1/companies/{self.c.pk}/{url}/", dict(start=self.day, end=self.day)
+                ).status_code,
+                404,
+            )
+        with self.assertRaisesRegex(ValueError, "limited"):
+            execute(limited, self.c.pk, dict(action="journal", key=str(uuid4())))
+        overview = read("ledger_page").json()
+        self.assertEqual(len(overview["rows"]), 2)
+        self.assertEqual(overview["rows"][-1]["debit"], (LIMIT + 1) * 1000)
+        page = read("ledger_page", account="5300").json()
+        self.assertEqual(len(page["rows"]), LIMIT)
+        self.assertNotIn("narrative", str(page))
+        self.do("expense", account="5300", memo="Later", amount=11, project=a.pk)
+        args = dict(account="5300", after=page["more"], through=page["through"])
+        last = read("ledger_page", **args).json()
+        self.assertEqual(len(last["rows"]), 1)
+        self.assertIsNone(last["more"])
+        grant([a.pk, b.pk])
+        self.assertEqual(
+            read("ledger_page").json()["rows"][-1]["debit"], (LIMIT + 1) * 1000 + 103600
+        )
+        self.do("permissions", username="department", requests_only="yes")
+        self.assertEqual(read("ledger_page", **args).status_code, 400)
+        self.client.force_login(self.user)
+        from unittest.mock import patch
+
+        with patch("books.ledger_view.AUTO_AFTER", 10):
+            self.assertIn("ledgerDesk", read("state", view="auto").json())
+            self.assertIn("docs", read("state", view="full").json())
+
+    def test_essential_external_close(self):
+        from io import StringIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from django.core.management import CommandError, call_command
+
+        from .validation import CONTROL_KEYS, compare
+
+        self.do("employee", name="Staff", code="ST", department="Admin", salary=1000)
+        self.do(
+            "payroll",
+            employee=self.c.employee_set.get().id,
+            period=self.day[:7],
+            amount=1000,
+            tds=20,
+            PF_employee=5,
+            PF_employer=5,
+            cash="1010",
+        )
+        self.do(
+            "expense",
+            memo="Rent",
+            account="5300",
+            cash="1010",
+            amount=100,
+            pricing="exclusive",
+            reference="EXP-1",
+            tds=10,
+        )
+        data = dict(
+            start=self.day,
+            end=self.day,
+            trial="code,debit,credit\n5200,1050,\n5300,100,\n1300,13,\n2200,,30\n1010,,1033\nPAYPF,,100\n",
+        )
+        expected = dict(
+            input_vat=13,
+            tds_withheld=30,
+            salary_gross=1000,
+            salary_net=930,
+            salary_tds=20,
+            pf_employee=50,
+            pf_employer=50,
+        )
+        data["controls"] = "metric,npr\n" + "".join(
+            f"{k},{expected.get(k, 0)}\n" for k in CONTROL_KEYS
+        )
+        self.assertEqual(compare(self.c, data)["differences"], 0)
+        with self.assertRaises(ValueError):
+            compare(self.c, dict(data, controls="metric,npr\nsalary_net,930"))
+        wrong = data["trial"].replace("1050", "1049").replace("5300,100", "5300,101")
+        self.assertEqual(compare(self.c, dict(data, trial=wrong))["differences"], 2)
+        with TemporaryDirectory() as directory:
+            trial = Path(directory) / "trial.csv"
+            tax = Path(directory) / "controls.csv"
+            tax.write_text(data["controls"])
+            trial.write_text(data["trial"])
+
+            def run():
+                call_command(
+                    "compare_close",
+                    str(self.c.pk),
+                    self.day,
+                    self.day,
+                    str(trial),
+                    str(tax),
+                    stdout=StringIO(),
+                )
+
+            run()
+            trial.write_text(wrong)
+            with self.assertRaises(CommandError):
+                run()
+        self.reconcile()
+
+    def test_essential_vendor_rehearsal(self):
+        import json
+        from io import StringIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from django.core.management import CommandError, call_command
+
+        from .profiles import PROFILES
+
+        with TemporaryDirectory() as directory:
+            history = Path(directory) / "history.csv"
+            trial = Path(directory) / "trial.csv"
+            trial.write_text("code,debit,credit\n1010,10,\n3000,,10\n")
+
+            def run(source, n=1):
+                output = StringIO()
+                call_command(
+                    "rehearse_migration",
+                    str(self.c.pk),
+                    source,
+                    str(history),
+                    str(trial),
+                    count=n,
+                    stdout=output,
+                )
+                return json.loads(output.getvalue())
+
+            for source, profile in PROFILES.items():
+                history.write_text(
+                    f"Voucher No,Date,Type,Total,VAT,Account,Debit,Credit,Memo,{profile['sku'][0]}\nJ1,{self.day},journal,10,0,1010,10,,Seed,\nJ1,{self.day},journal,10,0,3000,,10,Seed,\n"
+                )
+                self.assertEqual(run(source)["vouchers"], 1)
+                self.assertFalse(self.c.document_set.exists())
+                self.assertFalse(self.c.importrun_set.exists())
+            with self.assertRaisesRegex(CommandError, "count"):
+                run("Tigg", 2)
+            trial.write_text("code,debit,credit\n1010,11,\n3000,,11\n")
+            with self.assertRaisesRegex(CommandError, "Closing differences"):
+                run("Tigg")
+            self.assertFalse(self.c.document_set.exists())
+
+    def test_essential_security_report(self):
+        from io import StringIO
+
+        from django.core.management import CommandError, call_command
+
+        stream = StringIO()
+        with self.assertRaises(CommandError):
+            call_command("security_review", stdout=stream)
+        self.assertIn("users_without_mfa", stream.getvalue())
+        self.assertNotIn(self.user.username, stream.getvalue())
+        call_command("security_review", report_only=True, stdout=StringIO())
+
     def test_period_full_fiscal_year(self):
         import nepali_datetime as bs
 

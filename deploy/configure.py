@@ -20,7 +20,7 @@ values = {
     key: secrets.token_urlsafe(64)
     for key in ("KHATA_SECRET_KEY", "DB_PASSWORD", "DB_ADMIN_PASSWORD")
 }
-values.update(KHATA_HOSTS=domain, KHATA_DOMAIN=domain)
+values.update(KHATA_HOSTS=domain, KHATA_DOMAIN=domain, KHATA_REQUIRE_MFA="1")
 with os.fdopen(os.open(".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
     for key, value in values.items():
         out.write(f"{key}={value}\n")

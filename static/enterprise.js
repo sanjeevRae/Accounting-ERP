@@ -394,9 +394,21 @@ function controlForm(kind, id) {
         input("department", "Department", "", "text", "maxlength=80", true) +
         select("requests_only", "Posting", [
           ["yes", "Requisitions only"],
+          ["department", "Department ledger & requisitions"],
           ["no", "Standard accountant"],
         ]) +
-        '<div class="full" id="postingRights"></div>';
+        '<div class="full" id="projectScope" hidden><h3>Allowed projects</h3><p>Only vouchers entirely within these projects are visible. Posting is limited to purchase requests.</p>' +
+        (S.projects
+          .map(
+            (p) =>
+              '<label class="restrictAction"><input type="checkbox" value="' +
+              p.id +
+              '">' +
+              esc(p.name) +
+              "</label>",
+          )
+          .join("") || "<p>Create a project first.</p>") +
+        '</div><div class="full" id="postingRights"></div>';
       break;
     case "portal":
       body =
@@ -720,7 +732,13 @@ function controlsView() {
             esc(m.user__username),
             m.role,
             esc(m.access.department),
-            m.access.requests_only ? "Requests only" : "N/A",
+            m.access.ledger_projects?.length
+              ? "Department ledger · " +
+                m.access.ledger_projects.length +
+                " projects"
+              : m.access.requests_only
+                ? "Requests only"
+                : (m.access.denied?.length || 0) + " restrictions",
           ]),
         );
   } else if (tab === "Staff") {
@@ -1539,7 +1557,9 @@ function requestDesk() {
     heading(
       "Purchase requests",
       esc(d.name) + " · " + esc(d.department),
-      ctl("request_goods") + button("Sign out", "logout"),
+      (d.ledger ? button("Department ledger", "deskView:ledger") : "") +
+        ctl("request_goods") +
+        button("Sign out", "logout"),
     ) +
     S.companies
       .filter((c) => c.id !== d.cid)

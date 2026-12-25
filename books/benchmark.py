@@ -162,3 +162,17 @@ class RegisterBenchmark(TestCase):
         print(
             f"{connection.vendor} review 100000 vouchers, 200000 entries · {elapsed:.2f}s · {size} bytes"
         )
+
+        from .ledger_view import ledger
+
+        begin = perf_counter()
+        window = dict(start=str(start), end=str(end))
+        quick = ledger(member, window)
+        page = ledger(member, dict(window, account="1010", through=quick["through"]))
+        self.assertEqual(quick["rows"][0]["balance"], 10000000)
+        self.assertEqual(len(page["rows"]), 75)
+        response_bytes = len(JsonResponse(quick).content) + len(JsonResponse(page).content)
+        self.assertLess(response_bytes, 10000)
+        print(
+            f"{connection.vendor} quick ledger 100000 vouchers · {perf_counter() - begin:.2f}s · {response_bytes} bytes"
+        )

@@ -405,6 +405,11 @@ function taxBridge(r) {
         : 0;
     });
   return (
+    (ownerOnly()
+      ? '<div class="bar">' +
+        button("Compare external figures", "compareClose", "files") +
+        "</div>"
+      : "") +
     sectionTitle("Tax ledgers · debit positive") +
     table(
       ["Account", "Opening", "Debits", "Credits", "Closing"],
@@ -579,6 +584,17 @@ function drawerChoices() {
 }
 function periodCommand(key, arg) {
   switch (key) {
+    case "compareClose":
+      externalReview();
+      break;
+    case "runComparison":
+      runComparison().catch((e) => {
+        if ($("#comparison")) $("#comparison").textContent = e.message;
+      });
+      break;
+    case "comparisonCSV":
+      download($("#comparison"));
+      break;
     case "drawerTransfer":
       checkpoints.open("funds", "drawer");
       break;
@@ -688,10 +704,15 @@ document.addEventListener("change", (e) => {
     confirm_balance: "Record confirmations",
     open_shift: "Open register",
   };
-  e.target.form.elements.requests_only.value = m.access.requests_only
-    ? "yes"
-    : "no";
+  e.target.form.elements.requests_only.value = m.access.ledger_projects?.length
+    ? "department"
+    : m.access.requests_only
+      ? "yes"
+      : "no";
   e.target.form.elements.department.value = m.access.department || "";
+  for (const box of $$("#projectScope input"))
+    box.checked = m.access.ledger_projects?.includes(+box.value) || false;
+  permissionFields(e.target.form);
   $("#postingRights").innerHTML =
     "<h3>Restrict actions</h3>" +
     Object.entries(rights)
@@ -720,4 +741,55 @@ function drawerForm() {
       memoField(false),
     "Transfer",
   );
+}
+
+function externalReview() {
+  show(
+    "Compare external figures",
+    "<p>" +
+      esc(S.company.name) +
+      " · " +
+      esc(rangeFrom) +
+      " to " +
+      esc(rangeTo) +
+      '</p><p>Use independently prepared NPR figures. Enter zero for unused controls.</p><div class="fields"><label>Closing balances in CSV<input id="trialFile" type="file" accept=".csv"><a href="/static/trial.csv" download>Trial balance template</a></label><label>VAT, TDS and salaries in CSV<input id="controlsFile" type="file" accept=".csv"><a href="/static/controls.csv" download>Controls template</a></label></div><div class="bar">' +
+      button("Compare", "runComparison", "list-checks", "primary") +
+      '</div><div id="comparison" aria-live="polite"></div>',
+    true,
+  );
+}
+async function runComparison() {
+  const box = $("#comparison");
+  const files = [$("#trialFile").files[0], $("#controlsFile").files[0]];
+  if (files.some((f) => !f || f.size > 1500000))
+    throw Error("Choose both CSV files up to 1.5 MB each.");
+  box.textContent = "Comparing…";
+  const [trial, controls] = await Promise.all(files.map((f) => f.text()));
+  const result = await api({
+    action: "compare_close",
+    start: rangeFrom,
+    end: rangeTo,
+    trial,
+    controls,
+  });
+  if (!box.isConnected) return;
+  box.innerHTML =
+    '<div class="bar">' +
+    (result.differences
+      ? badge(result.differences + " differences", "red")
+      : badge("All figures match")) +
+    button("CSV", "comparisonCSV", "download") +
+    "</div>" +
+    table(
+      ["Type", "Reference", "External", "Khata", "Difference"],
+      result.rows.map(([t, k, a, b, v]) => [
+        "",
+        esc(t),
+        esc(k),
+        money(a),
+        money(b),
+        v ? badge(fmt(v), "red") : money(v),
+      ]),
+    );
+  icons();
 }

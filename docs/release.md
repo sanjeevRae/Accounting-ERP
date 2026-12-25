@@ -4,6 +4,14 @@
 
 The [operating guide](closing.md) covers migration 0017, new financial controls and optional mail delivery. A fresh Compose rehearsal applied all migrations through 0017 to PostgreSQL 17. Both health checks passed and the packaged image contained the worksheet script. Deployment checks retained the two opt-in HSTS warnings. The mail tests use an in-memory backend. Live SMTP credentials and customer recipients were not used. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
 
+## Essential upgrades
+
+See [production readiness](essentials.md) for operating instructions. No schema change is required beyond migration 0021. Deploy matching static assets and backend code. Replace the installed backup service and install the recovery service and timer from this release.
+
+The synthetic migration exercise used a sale, receipt and product heading from each of seven supported profiles. Each rehearsal rolled back. Separate replay matched eight closing ledger balances and thirteen VAT, TDS and payroll totals. An additional case with salary and capped contribution tests checked nonzero deductions. An intentionally balanced trial with two incorrect accounts produced two differences.
+
+A PostgreSQL 17 rehearsal backed up an expense and two events to a local encrypted restic 0.18 repository. A separate Compose project restored both files, reconciled the ledger and verified the signed events. Missing snapshots and incomplete backups were rejected. The strict backup service setting rejected local-only storage. The security report identified the deliberately unenrolled staging user and absent scanner. This exercise did not test a live remote repository, host timer execution or external disaster recovery.
+
 ## Period review release
 
 Migrations 0020 and 0021 add approval stages, period records, balance confirmations and retained branch worksheets. Read the [month-end guide](development-plan.md) before choosing the sample and approval policy. Upgrade both services together. Review does not change the posting lock.
@@ -28,8 +36,9 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 142 tests per database engine on SQLite and PostgreSQL, including 12 Chromium workflows and benchmarks for 10,000 vouchers, 5,000 contacts and a 100,000-journal annual review. See the [accounting review](accounting-review.md). |
-| Annual review | A 365-day synthetic population with 100,000 journals and 200,000 entries produced a 40-voucher sample and zero differences. The review took 2.98 seconds on SQLite and 3.92 seconds on PostgreSQL in the final local suite. Timings exclude loading and browser rendering. |
+| Functional tests | 147 tests per database engine on SQLite and PostgreSQL, including 13 Chromium workflows and benchmarks for 10,000 vouchers, 5,000 contacts and a 100,000-journal annual review. See the [accounting review](accounting-review.md). |
+| Annual review | A 365-day synthetic population with 100,000 journals and 200,000 entries produced a 40-voucher sample and zero differences. The review took 3.54 seconds on SQLite and 2.49 seconds on PostgreSQL in the final local suite. Timings exclude loading and browser rendering. |
+| Quick ledger | On the same 100,000 journals, the account summary and first 75 entries took 1.26 seconds on SQLite and 0.67 seconds on PostgreSQL. Combined JSON was 3,829 bytes. These local measurements exclude browser startup and network time. |
 | Voucher review | Tested independent verification, stale decisions, changed evidence, reversal handling, protected exports and optional period controls. A PostgreSQL 17 Compose rehearsal upgraded through migration 0019, started web and imports, and exported a balanced six-sheet workbook. |
 | Retail | Tested restricted cashier access, split payments, held sales, delayed receipts, register differences and price controls. |
 | Term loans | Exercised fixed-payment and equal-principal schedules, date rounding, zero rates, controlled ledgers, concurrent settlement, reversals, isolation and projected cash flow. The browser also verifies that bank match confirmations are excluded from saved drafts. |
@@ -53,7 +62,7 @@ In an earlier build with 214 sample documents, an unchanged state refresh droppe
 
 In a short idle sample, the Gunicorn processes used about 150 MiB of summed RSS and the PostgreSQL processes about 74 MiB. Shared pages can appear multiple times. Each service used one CPU tick during its three-second interval. These are startup/idle observations on an empty deployment. They are insufficient for sizing a live customer workload.
 
-The Compose configuration specifies 512 MiB per service. This cloud Docker daemon reported the requested limit in container configuration, but its shared cgroup exposed the machine-wide limit. Verify enforcement on the target VPS. Run peak-load tests, especially on first login, posting, reporting, uploads and backups. The browser still loads the complete company history in batches of 250 vouchers and retains it in memory. Audit activity loads 100 rows at a time. Company row locks serialize posting within each company.
+The Compose configuration specifies 512 MiB per service. This cloud Docker daemon reported the requested limit in container configuration, but its shared cgroup exposed the machine-wide limit. Verify enforcement on the target VPS. Run peak-load tests, especially on first login, posting, reporting, uploads and backups. Quick ledger fetches bounded pages. The full posting workspace loads the complete company history in batches of 250 vouchers and retains it in memory. Audit activity loads 100 rows at a time. Company row locks serialize posting within each company.
 
 ## Release risks and boundaries
 

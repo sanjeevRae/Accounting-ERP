@@ -139,6 +139,7 @@ async function refresh() {
   const prev = S;
   const current = await api({
     action: "state",
+    view: new URLSearchParams(location.search).get("view") || "auto",
     scope: prev.scope,
     after: prev.cursor,
   });
@@ -230,6 +231,7 @@ function render() {
     return;
   }
   if (S.role === "Cashier") return counterView();
+  if (S.ledgerDesk) return ledgerDesk();
   if (S.requestDesk) return requestDesk();
   if (S.portals?.length) return portalView();
   if (S.guest || !S.company) {
@@ -412,6 +414,7 @@ function dashboard() {
               "calendar-check",
             )
           : "") +
+        button("Quick ledger", "deskView:ledger", "book-open") +
         create("pick", "New transaction"),
     ) +
     `<div class="metrics">${cards}</div>
@@ -1195,6 +1198,7 @@ function download(source = document) {
 }
 function go(dest, el) {
   const [key, arg, id] = dest.split(":");
+  if (ledgerCommand(key, arg)) return;
   if (periodCommand(key, arg, id)) return;
   if (reviewAction(key, arg, id)) return;
   if (controlAction(key, arg, el)) return;

@@ -333,15 +333,43 @@ def enterprise(c, member, data):
             isinstance(denied, list) and all(isinstance(k, str) and k in controls for k in denied),
             "Invalid permissions.",
         )
+        mode = data.get(
+            "requests_only",
+            "department"
+            if target.access.get("ledger_projects")
+            else "yes"
+            if target.access.get("requests_only")
+            else "no",
+        )
+        require(mode in ("yes", "no", "department"), "Choose an access level.")
+        department = (
+            field(data, "department", 80, False)
+            if "department" in data
+            else target.access.get("department", "")
+        )
+        projects = []
+        if mode == "department":
+            projects = data.get("ledger_projects", target.access.get("ledger_projects"))
+            require(
+                department
+                and isinstance(projects, list)
+                and 1 <= len(projects) <= 100
+                and all(type(p) is int and 0 < p < 2**53 for p in projects)
+                and c.project_set.filter(pk__in=projects).count() == len(projects),
+                "Name the department and select its projects.",
+            )
         target.access = dict(
             denied=sorted(set(denied)),
-            department=field(data, "department", 80, False),
-            requests_only=data.get("requests_only") == "yes",
+            department=department,
+            ledger_projects=sorted(projects),
+            requests_only=mode != "no",
         )
         target.save(update_fields=["access"])
-        return "Changed posting rights for " + target.user.username + " · Restricted " + (
-            ", ".join(target.access["denied"]) or "none"
-        ), {}
+        return (
+            f"Changed posting rights for {target.user.username} · Request restriction {mode} · Projects {len(projects)} · Restricted "
+            + (", ".join(target.access["denied"]) or "none"),
+            {},
+        )
     prefs = c.preferences
     if a == "fund_policy":
         fund = field(data, "fund", 3)

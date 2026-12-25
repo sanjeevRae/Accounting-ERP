@@ -585,10 +585,14 @@ function form(kind, id) {
       select(
         "role",
         "Access",
-        ["Viewer", "Auditor", "Cashier", "Accountant", "Remove"].map((k) => [
-          k,
-          k,
-        ]),
+        [
+          "Viewer",
+          "Auditor",
+          "Cashier",
+          "Accountant",
+          "Department",
+          "Remove",
+        ].map((k) => [k, k]),
       );
   }
   if (
@@ -946,6 +950,10 @@ document.addEventListener("submit", async (e) => {
   }
   if (action === "permissions" && $("#postingRights input"))
     data.denied = $$("#postingRights input:checked").map((t) => t.value);
+  if (action === "permissions" && data.requests_only === "department")
+    data.ledger_projects = $$("#projectScope input:checked").map((el) =>
+      Number(el.value),
+    );
   if (action === "valuation") data.rates = closingRates(form);
   if (action === "pay_run") data.employees = payRows();
   if (action === "match_exact")

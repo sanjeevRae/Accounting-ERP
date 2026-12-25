@@ -1276,7 +1276,7 @@ def execute(user, cid, data):
         require(member and member != user, "Enter another registered username.")
         role = data.get("role")
         require(
-            role in ("Accountant", "Auditor", "Cashier", "Viewer", "Remove"),
+            role in ("Accountant", "Auditor", "Cashier", "Viewer", "Department", "Remove"),
             "Invalid access level.",
         )
         if role == "Remove":
@@ -1287,8 +1287,14 @@ def execute(user, cid, data):
                 user=member,
                 company=c,
                 defaults={
-                    "role": role,
-                    **({"access": {}} if role in ("Auditor", "Cashier", "Viewer") else {}),
+                    "role": "Accountant" if role == "Department" else role,
+                    **(
+                        {"access": {"requests_only": True}}
+                        if role == "Department"
+                        else {"access": {}}
+                        if role in ("Auditor", "Cashier", "Viewer")
+                        else {}
+                    ),
                 },
             )
         message = f"{name} access → {role}"

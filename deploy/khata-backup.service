@@ -6,6 +6,8 @@ Requires=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/khata
+Environment=KHATA_REQUIRE_OFFSITE=1
 EnvironmentFile=-/etc/khata-backup.env
+TimeoutStartSec=4h
 ExecStart=/bin/bash /opt/khata/deploy/backup.sh
 UMask=0077
