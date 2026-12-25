@@ -34,6 +34,9 @@ const checkpoints = (() => {
     bookItem,
     bookWarehouse,
     voucherKind,
+    periodOptions,
+    reviewMode,
+    reviewSearch,
     partyFilter,
     pinned,
     recentDocs,
@@ -55,6 +58,13 @@ const checkpoints = (() => {
   function setPlace(p) {
     if (!p || !Object.hasOwn(pages, p.page)) return;
     page = p.page;
+    if (reviewModes.includes(p.reviewMode)) reviewMode = p.reviewMode;
+    if (typeof p.reviewSearch === "string")
+      reviewSearch = p.reviewSearch.slice(0, 100);
+    if (p.periodOptions)
+      for (const key of Object.keys(periodOptions))
+        if (typeof p.periodOptions[key] === "string")
+          periodOptions[key] = p.periodOptions[key].slice(0, 48);
     if (Array.isArray(p.pinned))
       pinned = p.pinned
         .filter((k) => S.accounts.some((a) => a.code === k))
@@ -402,7 +412,9 @@ const checkpoints = (() => {
       uuid.test(d.key) &&
       Object.hasOwn(labels, d.kind) &&
       supported.has(d.kind) &&
-      (!d.id || /^\d+$/.test(d.id)) &&
+      (!d.id ||
+        /^\d+$/.test(d.id) ||
+        (d.kind === "funds" && d.id === "drawer")) &&
       Array.isArray(d.rows) &&
       d.fields
     );

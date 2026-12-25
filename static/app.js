@@ -52,6 +52,7 @@ const pages = {
   finance: ["Finance desk", "landmark"],
   resources: ["Payroll & assets", "briefcase-business"],
   reports: ["Reports", "chart-column"],
+  periods: ["Period review", "calendar-check"],
   review: ["Review desk", "clipboard-check"],
   audit: ["Audit trail", "history"],
   settings: ["Settings", "settings"],
@@ -239,7 +240,7 @@ function render() {
   $("#app").innerHTML = `<aside>${brand}
  ${button(`<span class="companyLogo">${icon("building-2")}</span><span>${esc(S.company.name)}</span>${icon("chevrons-up-down")}`, "companies", "", "company")}
  <nav><small>Workspace</small>${["dashboard", "billing", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
- <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", "operations", "resources", "controls", "reports"].map(nav).join("")}</nav>
+ <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", ...(canReview() ? ["periods"] : []), "operations", "resources", "controls", "reports"].map(nav).join("")}</nav>
  <div class="bottom">${canReview() ? nav("review") : ""}${nav("audit")}${nav("settings")}</div>
  </aside><div class="veil" data-go="menu"></div>
  <main><div class="top">
@@ -267,6 +268,9 @@ function render() {
   document.title = pages[page][0] + " · Khata ERP";
   checkpoints.count();
   checkpoints.savePlace();
+  if (page === "periods" && canReview()) loadPeriod();
+  if (page === "controls" && tab === "Branches")
+    loadBranchHistory().catch((e) => toast(e.message));
   if (page === "review" && canReview()) loadReview();
   if (page === "registers") registerLoad();
   icons();
@@ -401,6 +405,13 @@ function dashboard() {
         S.bs +
         " BS",
       `<label class="period">${icon("calendar-days")}${choose("period", { 3: "Last 3 months", 6: "Last 6 months", 12: "Last 12 months" }, period)}</label>` +
+        (canReview()
+          ? button(
+              S.role === "Auditor" ? "Audit period" : "Period review",
+              "periods",
+              "calendar-check",
+            )
+          : "") +
         create("pick", "New transaction"),
     ) +
     `<div class="metrics">${cards}</div>
@@ -665,6 +676,10 @@ function report() {
   }
 }
 function workspace() {
+  if (page === "periods")
+    return canReview()
+      ? periodView()
+      : heading("Period review", "Access restricted");
   if (page === "review")
     return canReview()
       ? reviewView()
@@ -894,8 +909,7 @@ function workspace() {
       );
     } else {
       actions = create("asset");
-      subtitle =
-        "Straight-line depreciation · First installment in the next calendar month";
+      subtitle = "Depreciation starts the month after acquisition";
       body =
         tab === "Depreciation"
           ? documents(S.docs.filter((d) => d.kind === "depreciation"))
@@ -924,7 +938,10 @@ function workspace() {
                     sum(payments, (x) => x.total) + (d.data.accumulated || 0);
                   return [
                     "doc:" + d.id,
-                    esc(d.memo),
+                    esc(d.memo) +
+                      "<small>" +
+                      esc(d.data.depreciation_method || "Straight line") +
+                      "</small>",
                     d.data.acquired || d.day,
                     money(d.total),
                     money(value),
@@ -1178,6 +1195,7 @@ function download(source = document) {
 }
 function go(dest, el) {
   const [key, arg, id] = dest.split(":");
+  if (periodCommand(key, arg, id)) return;
   if (reviewAction(key, arg, id)) return;
   if (controlAction(key, arg, el)) return;
   if (pages[key] || ["all", "ledger", "tab", "fy", "overdue"].includes(key)) {
@@ -1191,7 +1209,7 @@ function go(dest, el) {
       tab = "All transactions";
     }
     if (key === "ledger") {
-      if (page !== "reports") {
+      if (page !== "reports" && page !== "periods") {
         rangeFrom = S.docs.at(-1)?.day || S.fy;
         rangeTo = S.today;
       }

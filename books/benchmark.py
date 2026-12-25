@@ -113,3 +113,52 @@ class RegisterBenchmark(TestCase):
             print(
                 f"{connection.vendor} offset {offset} · {size} bytes · median {median(timings[1:]):.1f} ms"
             )
+
+    def test_period_review_100k(self):
+        from .periods import summary
+
+        end = localdate()
+        start = end - timedelta(days=364)
+        owner = User.objects.create_user("period-benchmark")
+        company = create_company(owner, dict(name="Annual volume check"))
+        member = company.membership_set.get()
+        accounts = list(company.account_set.filter(code__in=["1010", "3000"]).order_by("code"))
+        for first in range(0, 100000, 1000):
+            batch = Document.objects.bulk_create(
+                [
+                    Document(
+                        company=company,
+                        author=owner,
+                        day=start + timedelta(days=i % 365),
+                        kind="journal",
+                        number=f"LOAD-{i}",
+                        memo=str(i),
+                        total=100,
+                    )
+                    for i in range(first, first + 1000)
+                ]
+            )
+            Entry.objects.bulk_create(
+                [
+                    Entry(document=d, account=a, amount=v)
+                    for d in batch
+                    for a, v in zip(accounts, (100, -100))
+                ]
+            )
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cur:
+                cur.execute("ANALYZE books_entry, books_document, books_evidence")
+        begin = perf_counter()
+        report = summary(
+            member, dict(start=str(start), end=str(end), size=40, seed="year end", materiality=500)
+        )
+        elapsed = perf_counter() - begin
+        self.assertEqual(report["population"], 100000)
+        self.assertEqual(report["debit"], 10000000)
+        self.assertEqual(len(report["sample"]), 40)
+        self.assertFalse(any(v for _, v in report["checks"]))
+        size = len(JsonResponse(report).content)
+        self.assertLess(size, 20000)
+        print(
+            f"{connection.vendor} review 100000 vouchers, 200000 entries · {elapsed:.2f}s · {size} bytes"
+        )

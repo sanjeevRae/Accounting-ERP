@@ -59,7 +59,11 @@ def decisions(m, d):
         m.role in ("Owner", "Auditor")
         and d.state != "Verified"
         and m.user_id
-        not in (d.author_id, getattr(getattr(d, "journalrequest", None), "author_id", None))
+        not in (
+            d.author_id,
+            getattr(getattr(d, "journalrequest", None), "author_id", None),
+            getattr(getattr(d, "journalrequest", None), "first_approver_id", None),
+        )
     ):
         options.append("Verify")
     return options
@@ -283,6 +287,7 @@ def workbook(m, start, end):
         "Review",
         "Reverses",
         "Reversed by",
+        "Voucher ID",
     )
     ledger = sheet("Entries", "Date", "Voucher", "Code", "Ledger", "Debit", "Credit", "Cleared")
     for row in (
@@ -305,7 +310,7 @@ def workbook(m, start, end):
             ],
         )
     docs = reviewed(c).filter(day__range=(start, end)).exclude(kind="quote")
-    for day, no, kind, author, total, tax, status, orig, rev, orig_kind in (
+    for day, no, kind, author, total, tax, status, orig, rev, orig_kind, doc_id in (
         docs.order_by("day", "pk")
         .values_list(
             "day",
@@ -318,6 +323,7 @@ def workbook(m, start, end):
             "reversal_of__number",
             "reversal__number",
             "reversal_of__kind",
+            "pk",
         )
         .iterator()
     ):
@@ -333,6 +339,7 @@ def workbook(m, start, end):
                 "Restricted" if kind in PRIVATE or orig_kind in PRIVATE else status,
                 orig,
                 rev,
+                doc_id,
             ],
         )
     history = sheet(
@@ -370,6 +377,81 @@ def workbook(m, start, end):
         )
     for row in evidence.values_list("document__number", "pk", "name", "digest").iterator():
         add(files, row)
+    from .periods import revision
+
+    current = revision(c)
+    decision = sheet(
+        "Sign-off",
+        "From",
+        "Through",
+        "Stage",
+        "User",
+        "Time",
+        "Version",
+        "Sample size",
+        "Materiality NPR",
+        "Note",
+        "File ID",
+        "Preparation ID",
+        "Sample reference",
+    )
+    selected = sheet("Samples", "File ID", "Voucher ID", "Review", "Indicators")
+    for record in (
+        c.periodfile_set.filter(start__gte=start, end__lte=end)
+        .select_related("author")
+        .order_by("pk")
+        .iterator()
+    ):
+        add(
+            decision,
+            [
+                record.start,
+                record.end,
+                record.stage,
+                record.author.username,
+                localtime(record.created).isoformat(),
+                "Current" if record.revision == current else "Earlier",
+                record.report["size"],
+                record.report["materiality"] / 100,
+                record.note,
+                record.pk,
+                record.prepared_id,
+                record.report["seed"],
+            ],
+        )
+        for pk, status, flags in record.report["sample"]:
+            add(selected, [record.id, pk, status, ", ".join(flags)])
+    confirmations = sheet(
+        "Confirmations",
+        "Date",
+        "Contact",
+        "Request ID",
+        "Ledger NPR",
+        "Response NPR",
+        "Difference NPR",
+        "User",
+        "Note",
+    )
+    for check in (
+        c.balancecheck_set.filter(day__range=(start, end))
+        .order_by("pk")
+        .select_related("author", "party")
+        .iterator()
+    ):
+        response = check.answer
+        add(
+            confirmations,
+            [
+                check.day,
+                check.party.name,
+                check.request_id or check.pk,
+                check.balance / 100,
+                response / 100 if response is not None else None,
+                (response - check.balance) / 100 if response is not None else None,
+                check.author.username,
+                check.note,
+            ],
+        )
     output = SpooledTemporaryFile(max_size=1024 * 1024)
     wb.save(output)
     output.seek(0)

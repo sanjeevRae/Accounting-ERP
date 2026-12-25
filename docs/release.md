@@ -1,8 +1,16 @@
 # Release audit
 
-**Decision — suitable for supervised staging with synthetic data. Commercial go-live is pending.** See [the full checklist](roadmap.md) for what is included and what remains.
+**Use synthetic data in supervised staging. Commercial go-live is pending.** See [the full checklist](roadmap.md) for what is included and what remains.
 
 The [operating guide](closing.md) covers migration 0017, new financial controls and optional mail delivery. A fresh Compose rehearsal applied all migrations through 0017 to PostgreSQL 17. Both health checks passed and the packaged image contained the worksheet script. Deployment checks retained the two opt-in HSTS warnings. The mail tests use an in-memory backend. Live SMTP credentials and customer recipients were not used. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
+
+## Period review release
+
+Migrations 0020 and 0021 add approval stages, period records, balance confirmations and retained branch worksheets. Read the [month-end guide](development-plan.md) before choosing the sample and approval policy. Upgrade both services together. Review does not change the posting lock.
+
+An isolated Compose project upgraded PostgreSQL 17 from migration 0019 through 0021, started web and imports, recorded an independently reviewed expense and generated a balanced nine-sheet workbook. The sample and voucher IDs matched. A second project restored the database dump, reconciled the document and verified all six archived events. The deployment check raised W005 and W021. Enable HSTS for subdomains and preload only after reviewing the domain's HTTPS coverage.
+
+The demo company's twelve period checks returned zero differences. A synthetic BS 2080/81 fiscal year closed into retained earnings. Additional arithmetic checks covered 880 depreciation schedules through 1,200 months and 480 consecutive salary months in each calendar. The drawer test reloaded a saved transfer and verified the register balance after posting. The final image includes the checkpoint correction.
 
 ## Review and retail release
 
@@ -20,7 +28,8 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 130 tests per database engine on SQLite and PostgreSQL, including 11 Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
+| Functional tests | 142 tests per database engine on SQLite and PostgreSQL, including 12 Chromium workflows and benchmarks for 10,000 vouchers, 5,000 contacts and a 100,000-journal annual review. See the [accounting review](accounting-review.md). |
+| Annual review | A 365-day synthetic population with 100,000 journals and 200,000 entries produced a 40-voucher sample and zero differences. The review took 2.98 seconds on SQLite and 3.92 seconds on PostgreSQL in the final local suite. Timings exclude loading and browser rendering. |
 | Voucher review | Tested independent verification, stale decisions, changed evidence, reversal handling, protected exports and optional period controls. A PostgreSQL 17 Compose rehearsal upgraded through migration 0019, started web and imports, and exported a balanced six-sheet workbook. |
 | Retail | Tested restricted cashier access, split payments, held sales, delayed receipts, register differences and price controls. |
 | Term loans | Exercised fixed-payment and equal-principal schedules, date rounding, zero rates, controlled ledgers, concurrent settlement, reversals, isolation and projected cash flow. The browser also verifies that bank match confirmations are excluded from saved drafts. |

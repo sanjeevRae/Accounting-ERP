@@ -213,9 +213,33 @@ def exercise():
             return False
 
     assert sum(race(flag)) == 1
+    from books.periods import revision
+
+    version_id = revision(company)
+
+    def prepare(i):
+        try:
+            dispatch(
+                action="period_decision",
+                start=day,
+                end=day,
+                revision=version_id,
+                latest=0,
+                stage="Prepare",
+                note=f"Review {i}",
+                size=4,
+            )
+            return True
+        except ValueError as e:
+            if "decision changed" not in str(e):
+                raise
+            return False
+
+    assert sum(race(prepare)) == 1
+    assert company.periodfile_set.count() == 1
     call_command("verify_books")
     print(
-        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers and competing review decisions passed."
+        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers competing review decisions and period preparations passed."
     )
 
 

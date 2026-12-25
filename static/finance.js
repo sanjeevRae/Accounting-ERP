@@ -165,11 +165,19 @@ function salaryTotal() {
       gross -
       Math.round(r.tds * 100) -
       sum(["SSF", "PF", "CIT"], (fund) =>
-        Math.floor(
-          (gross *
-            Math.round(Number($("[name=" + fund + "_employee]").value) * 100) +
-            5000) /
-            10000,
+        Number(
+          (contributionBasis(
+            fund,
+            $("form [name=day]").value,
+            BigInt(Number.isSafeInteger(gross) ? gross : 0),
+          ) *
+            BigInt(
+              Math.round(
+                (Number($("[name=" + fund + "_employee]").value) || 0) * 100,
+              ),
+            ) +
+            5000n) /
+            10000n,
         ),
       )
     );
@@ -184,6 +192,7 @@ function salaryList() {
         (d) =>
           d.kind === "payroll" &&
           !d.reversed &&
+          (d.data.calendar || "AD") === $("[name=calendar]").value &&
           d.data.period === $("[name=period]").value,
       )
       .map((d) => d.data.employee),
@@ -328,11 +337,18 @@ function financeView() {
                   ? "red"
                   : "",
             ),
-            esc(j.reviewer__username || "N/A"),
+            esc(
+              [j.first_approver__username, j.reviewer__username]
+                .filter(Boolean)
+                .join(" / ") || (j.two_stage ? "Two required" : "N/A"),
+            ),
             j.voucher_id
               ? button("Voucher", "doc:" + j.voucher_id, "", "link")
               : writeBtn(
-                  j.status === "Pending" && j.author__username !== S.username
+                  j.status === "Pending" &&
+                    j.author__username !== S.username &&
+                    j.first_approver__username !== S.username &&
+                    !S.access.denied?.includes("journal_review")
                     ? "Review"
                     : "View",
                   "journal_review:" + j.id,
@@ -532,6 +548,7 @@ function financeDialog(kind, body, submit, wide = false) {
   );
 }
 function financeForm(kind, id) {
+  if (kind === "funds" && id === "drawer") return drawerForm();
   if (kind === "attendance") {
     const a = S.attendance.find((r) => r.id == id);
     return financeDialog(
@@ -602,7 +619,7 @@ function financeForm(kind, id) {
   }
   if (kind === "pay_run") {
     const fields =
-      input("period", "Salary month (AD)", S.today.slice(0, 7), "month") +
+      salaryMonthFields() +
       todayField() +
       cashField() +
       contributionFields(true) +
@@ -622,6 +639,12 @@ function financeForm(kind, id) {
         yn,
         S.reviewJournals ? "yes" : "no",
         "",
+      ) +
+      input(
+        "second_review",
+        "Two reviewers from NPR (0 disables)",
+        (S.preferences.second_review || 0) / 100,
+        "number",
       ) +
       select(
         "resolve_before_close",
@@ -662,7 +685,12 @@ function financeForm(kind, id) {
           money(Math.round(l.credit * 100)),
         ]),
       )}</div>`;
-    if (j.status !== "Pending" || j.author__username === S.username)
+    if (
+      j.status !== "Pending" ||
+      j.author__username === S.username ||
+      j.first_approver__username === S.username ||
+      S.access.denied?.includes("journal_review")
+    )
       return show(
         "Journal #" + id,
         summary + note(esc(j.reason || j.status)),
@@ -672,7 +700,12 @@ function financeForm(kind, id) {
       hidden("id", id) +
       summary +
       select("decision", "Decision", [
-        ["Approved", "Approve and post"],
+        [
+          "Approved",
+          j.two_stage && !j.first_approver__username
+            ? "First approval"
+            : "Approve and post",
+        ],
         ["Rejected", "Reject"],
       ]) +
       input("reason", "Reason if rejected", "", "text", "maxlength=250", true);
@@ -694,6 +727,19 @@ function financeForm(kind, id) {
     body =
       note(
         "Enter the full amount across all months. For prepaid rent, debit Rent and credit your prepaid asset account. For deferred sales, debit your deferral liability and credit income. Record the original payment separately.",
+      ) +
+      select(
+        "method",
+        "Schedule type",
+        [
+          "General",
+          "Prepaid expense",
+          "Deferred income",
+          "Accrued expense",
+          "Accrued income",
+        ].map((x) => [x, x]),
+        "General",
+        "",
       ) +
       select("automatic", "Post automatically when due", yn, "no", "") +
       input("start", "First posting date", S.today, "date") +
@@ -1145,8 +1191,26 @@ function monthlyReport(rows) {
   );
 }
 
+function approvedFund(fund, day) {
+  return (S.preferences.fund_policies || []).reduce(
+    (best, r) =>
+      r.fund === fund &&
+      r.effective <= day &&
+      (!best || r.effective >= best.effective)
+        ? r
+        : best,
+    null,
+  );
+}
+function contributionBasis(fund, day, gross) {
+  const r = approvedFund(fund, day);
+  return r?.mode === "Fixed" && r.cap && gross > BigInt(r.cap)
+    ? BigInt(r.cap)
+    : gross;
+}
 function contributionFields(batch) {
   return (
+    hidden("fund_revision", S.preferences.fund_policies?.length || 0) +
     '<details class="full"><summary>SSF, PF and CIT contributions</summary><p>Enter reviewed rates for the applicable funds. ' +
     (batch
       ? "Rates apply to each selected gross salary."
@@ -1183,14 +1247,48 @@ function contributionFields(batch) {
           ),
       )
       .join("") +
-    "</div></details>"
+    "</div>" +
+    (S.preferences.fund_policies?.length ? '<div id="fundTerms"></div>' : "") +
+    "</details>"
   );
 }
+function showFundTerms() {
+  const box = $("#fundTerms");
+  if (!box) return;
+  const day = $("form [name=day]").value;
+  box.textContent = ["SSF", "PF", "CIT"]
+    .map((k) => {
+      const r = approvedFund(k, day);
+      return r?.mode === "Fixed"
+        ? k +
+            " · employee " +
+            r.employee / 100 +
+            "% · employer " +
+            r.employer / 100 +
+            "%" +
+            (r.cap ? " · base capped at NPR " + fmt(r.cap) : "")
+        : "";
+    })
+    .filter(Boolean)
+    .join(" | ");
+}
+document.addEventListener("input", (e) => {
+  if (e.target.name === "day") showFundTerms();
+});
+document.addEventListener(
+  "toggle",
+  (e) => {
+    if (e.target.tagName === "DETAILS" && e.target.open) showFundTerms();
+  },
+  true,
+);
 function paySlip(d) {
   const a = d.data;
   return (
     "<h2>Payslip · " +
     esc(a.period) +
+    " " +
+    esc(a.calendar || "AD") +
     "</h2>" +
     table(
       ["Earnings and deductions", "NPR"],
@@ -1253,7 +1351,8 @@ function attendanceTotal(f) {
   const rows = S.attendance.filter(
     (r) =>
       r.employee_id == el.employee.value &&
-      r.day.slice(0, 7) === el.period.value,
+      (el.calendar.value === "BS" ? r.bs_period : r.day.slice(0, 7)) ===
+        el.period.value,
   );
   const overtime = sum(rows, (r) => r.overtime);
   const unpaid = rows.filter((r) =>
@@ -1276,3 +1375,24 @@ function attendanceTotal(f) {
     overtime +
     " overtime minutes. Only recorded days count.";
 }
+
+function salaryMonthFields() {
+  return (
+    select(
+      "calendar",
+      "Salary calendar",
+      [
+        ["AD", "AD"],
+        ["BS", "BS"],
+      ],
+      "AD",
+      "",
+    ) + input("period", "Salary month", S.today.slice(0, 7), "month")
+  );
+}
+document.addEventListener("change", (e) => {
+  if (e.target.name !== "calendar") return;
+  const el = e.target.form.elements;
+  el.period.value = (el.calendar.value === "BS" ? S.bs : S.today).slice(0, 7);
+  el.period.dispatchEvent(new Event("input", { bubbles: true }));
+});

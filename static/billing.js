@@ -42,6 +42,12 @@ function billingView() {
     tools = "";
   switch (tab) {
     case "Day close":
+      if (
+        S.write &&
+        !S.access.denied?.includes("funds") &&
+        drawerChoices().length
+      )
+        tools = button("Cash in / out", "drawerTransfer", "arrow-left-right");
       body = dayClosing();
       break;
     case "Invoices":

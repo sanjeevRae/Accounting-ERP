@@ -496,6 +496,26 @@ def post(
 
         entries, total, details = funds_entries(c, kind, data, day, cash)
         info.update(details)
+        if data.get("drawer"):
+            target = fetch(Shift, c, data["drawer"])
+            require(
+                kind == "funds"
+                and day == localdate()
+                and not target.ended
+                and (
+                    target.cashier_id == user.pk
+                    or c.membership_set.filter(role="Owner", user=user).exists()
+                ),
+                "Choose an open register you manage.",
+            )
+            require(
+                details["purpose"] == "Transfer"
+                and {accounts[k].book for k, v in entries} == {"cash", "bank"}
+                and memo,
+                "Use a cash to bank transfer or the reverse.",
+            )
+            info["shift"] = target.pk
+            info["drawer_cashier"] = target.cashier.username
     elif kind in adjustments:
         extra = extra_voucher(c, kind, data, day, warehouse, cash)
         party, total, tax, entries, moves, allocations, due = (
@@ -772,9 +792,9 @@ def post(
             "No installment due. Depreciation starts in the month after acquisition.",
         )
         basis = asset.total - asset.data["residual"] - asset.data.get("accumulated", 0)
-        total = rounded(basis * index, asset.data["life"]) - rounded(
-            basis * (index - 1), asset.data["life"]
-        )
+        from .finance import depreciation_value
+
+        total = depreciation_value(asset.data, basis, index)
         info.update(asset=asset.pk, installment=index)
         memo = f"{asset.number} · {asset.memo[:200]} · installment {index}"
         entries = [("5700", total), ("1510", -total)]
@@ -787,18 +807,25 @@ def post(
                 1 <= life <= 1200 and total - residual >= life,
                 "Check useful life and residual value.",
             )
-            info.update(life=life, residual=residual)
+            method = data.get("depreciation_method", "Straight line")
+            require(method in ("Straight line", "Sum of digits"), "Select a depreciation method.")
+            if method == "Sum of digits":
+                require(
+                    total - residual >= life * (life + 1) // 2,
+                    "The last installment must be at least one paisa.",
+                )
+            info.update(life=life, residual=residual, depreciation_method=method)
         if kind == "payroll" and data.get("employee"):
             employee = fetch(Employee, c, data["employee"])
             period = field(data, "period", 7)
-            require(read_day(period + "-01") <= day, "Salary month starts after the posting date.")
+            from .payroll import paid_month, salary_window
+
+            calendar = data.get("calendar", "AD")
+            start, end = salary_window(period, calendar)
+            require(start <= day, "Salary month starts after the posting date.")
+            info.update(calendar=calendar, period_start=str(start), period_end=str(end))
             require(
-                not c.document_set.filter(
-                    kind=kind,
-                    data__employee=employee.pk,
-                    data__period=period,
-                    reversal__isnull=True,
-                ).exists(),
+                not paid_month(c, employee, start, end),
                 "Salary already paid for this month.",
             )
             if data.get("use_attendance") == "yes":
@@ -806,7 +833,7 @@ def post(
 
                 total = earnings(c, employee, period, data, info)
             info.update(employee=employee.pk, period=period)
-            memo = f"{employee.name} · {period} {memo}"[:350]
+            memo = f"{employee.name} · {period} {calendar} {memo}"[:350]
         code = {"asset": "1500", "payroll": "5200"}.get(kind, data.get("account"))
         require(
             kind != "expense"
@@ -1083,10 +1110,13 @@ def execute(user, cid, data):
 
     require(
         role in ("Owner", "Accountant")
-        or (role == "Auditor" and action == "voucher_review")
+        or (
+            role == "Auditor" and action in ("voucher_review", "period_decision", "confirm_balance")
+        )
         or (role == "Cashier" and action in COUNTER_ACTIONS),
         "Read-only account.",
     )
+    require(action not in member.access.get("denied", []), "Permission restricted by owner.")
     key = UUID(field(data, "key", 36))
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     prior = Event.objects.filter(company=c, key=key).first()
@@ -1129,7 +1159,19 @@ def execute(user, cid, data):
             data.get("expected_shift") and data.get("expected_drawer") is not None,
             "Review the register count.",
         )
-    if action == "voucher_review":
+    if action == "retain_worksheet":
+        from .enterprise import retain_worksheet
+
+        message, result = retain_worksheet(member, data)
+    elif action == "period_decision":
+        from .periods import period_action
+
+        message, result = period_action(member, data)
+    elif action == "confirm_balance":
+        from .periods import confirmation
+
+        message, result = confirmation(member, data, save=True)
+    elif action == "voucher_review":
         from .review import record
 
         message, result = record(member, data)

@@ -234,6 +234,9 @@ class Order(Owned):
 
 
 class JournalRequest(Owned):
+    first_approver = models.ForeignKey(User, on_delete=models.PROTECT, null=True, related_name="+")
+    first_approved_at = models.DateTimeField(null=True)
+    two_stage = models.BooleanField(default=False)
     author = models.ForeignKey(User, on_delete=models.PROTECT, related_name="+")
     reviewer = models.ForeignKey(User, on_delete=models.PROTECT, null=True, related_name="+")
     day = models.DateField()
@@ -523,3 +526,50 @@ class JournalTemplate(Owned):
                 fields=["company", "name"], condition=Q(active=True), name="active_template_name"
             )
         ]
+
+
+class PeriodFile(Owned):
+    start = models.DateField()
+    end = models.DateField()
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+    stage = models.CharField(max_length=12)
+    revision = models.PositiveBigIntegerField()
+    report = models.JSONField()
+    note = models.CharField(max_length=500)
+    prepared = models.OneToOneField(
+        "self", null=True, on_delete=models.PROTECT, related_name="decision"
+    )
+
+    class Meta:
+        indexes = [models.Index(fields=["company", "end", "start"])]
+
+
+class BalanceCheck(Owned):
+    party = models.ForeignKey(Party, on_delete=models.PROTECT)
+    day = models.DateField()
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+    balance = models.BigIntegerField()
+    answer = models.BigIntegerField(null=True)
+    note = models.CharField(max_length=350)
+    request = models.OneToOneField(
+        "self", null=True, on_delete=models.PROTECT, related_name="reply"
+    )
+
+    class Meta:
+        indexes = [models.Index(fields=["company", "day", "party"])]
+
+
+class BranchWorksheet(Owned):
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+    title = models.CharField(max_length=100)
+    start = models.DateField()
+    end = models.DateField()
+    branches = models.JSONField()
+    eliminations = models.TextField()
+    report = models.JSONField()
+
+    class Meta:
+        indexes = [models.Index(fields=["company", "author", "-id"])]

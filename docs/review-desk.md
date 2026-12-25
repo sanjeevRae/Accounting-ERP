@@ -2,13 +2,13 @@
 
 ## Setup
 
-Back up before migrating through 0019. Deploy matching static files. In **Settings → Manage access**, assign a separate login to each person.
+Back up before migrating through 0021. Deploy matching static files. In **Settings → Manage access**, assign a separate login to each person.
 
 | Role | Scope |
 | --- | --- |
 | Owner | Settings, staff, posting, review and period locks |
-| Accountant | Posting, journal templates, issues, replies and workpapers |
-| Auditor | Read books, raise issues, reply, verify and export |
+| Accountant | Permitted postings, journal templates, issues, replies, period preparation and workpapers |
+| Auditor | Read books, review vouchers, record confirmation replies, sign or return prepared periods and export |
 | Cashier | Own register, walk-in sales, held bills and recent receipts |
 | Viewer | Read books without private review discussions |
 
@@ -18,7 +18,7 @@ Payroll amounts remain visible in the books. Payroll identities, attachments and
 
 - **Review desk** filters posted vouchers by date, party, user or number. Open includes issues, replies and changed verifications. Missing files checks active purchases, assets and expenses. Uncleared uses the period end.
 - **Verify independently** requires an owner or auditor who neither prepared nor posted the voucher. New evidence or a reversal marks a verification changed. Recheck the original and its reversal separately. Verification covers the voucher and evidence at review time. It does not certify later bank matches or payments.
-- **Period workbook** exports the whole date range, including reversals. Trial balance and entries use posting dates. Review and evidence status are current at export. Protect downloaded copies.
+- **Period workbook** exports the whole date range, including reversals. Trial balance and entries use posting dates. Review and evidence status are current at export. See the [month-end guide](development-plan.md) for sample links, sign-off and balance confirmations. Protect downloaded copies.
 - **Finance desk → Journals → Review policy** can block closing while issues remain open through the lock date. This is off by default. Independent manual journal approval is a separate option.
 - **Accounting → posted journal → Save template** stores a named reference. **Templates → Use** starts an editable draft with the current date, original lines, memo and cost centres. Check the series before submitting.
 - **Cashier** requires an open register and uses retail prices in NPR before VAT. The counter shows up to 50 recent receipts. Managers handle discounts, returns, credit sales and corrections. Close the register before reassigning access.

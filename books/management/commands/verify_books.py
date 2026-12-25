@@ -38,7 +38,8 @@ def verify_reviews(company):
                 check(n.role in ("Owner", "Auditor") and n.author_id != doc.author_id, where)
                 check(
                     not hasattr(doc, "journalrequest")
-                    or doc.journalrequest.author_id != n.author_id,
+                    or n.author_id
+                    not in (doc.journalrequest.author_id, doc.journalrequest.first_approver_id),
                     where,
                 )
                 status = "Verified"
@@ -56,6 +57,48 @@ def verify_reviews(company):
             and review.reversal == notes[-1].reversal,
             where,
         )
+
+
+def verify_periods(company):
+    from books.periods import fingerprint
+
+    for key, records in (
+        ("period_file", company.periodfile_set),
+        ("branch_sheet", company.branchworksheet_set),
+        ("confirmation", company.balancecheck_set),
+    ):
+        linked = {
+            e[key]: (uid, e["evidence_hash"])
+            for uid, e in company.event_set.filter(result__has_key=key).values_list(
+                "user_id", "result"
+            )
+        }
+        for record in records.all().iterator():
+            where = f"company {company.pk}, {key} #{record.pk}"
+            check(linked.pop(record.pk, None) == (record.author_id, fingerprint(record)), where)
+            if key == "period_file" and record.stage != "Prepare":
+                p = record.prepared
+                check(
+                    p
+                    and p.company_id == company.pk
+                    and p.author_id != record.author_id
+                    and p.stage == "Prepare"
+                    and p.report == record.report,
+                    where,
+                )
+        check(not linked, f"company {company.pk}, missing {key}")
+    for req in company.journalrequest_set.filter(two_stage=True).iterator():
+        where = f"company {company.pk}, approval #{req.pk}"
+        check(bool(req.first_approver_id) == bool(req.first_approved_at), where)
+        if req.status == "Approved":
+            participants = {req.author_id, req.first_approver_id, req.reviewer_id}
+            check(
+                None not in participants
+                and len(participants) == 3
+                and req.voucher_id
+                and req.voucher.author_id == req.reviewer_id,
+                where,
+            )
 
 
 def verify_bank(company, docs):
@@ -109,10 +152,21 @@ def verify_tax(d, entries, at):
     if d.kind == "payroll" and data.get("contributions"):
         deductions = employer = 0
         for fund, terms in data["contributions"].items():
+            basis = data["contribution_base"]
+            rule = terms.get("policy")
+            if rule and rule["mode"] == "Fixed":
+                check(rule["effective"] <= str(d.day) and rule["fund"] == fund, at)
+                check(
+                    rule["employee"] == terms["employee_rate"]
+                    and rule["employer"] == terms["employer_rate"],
+                    at,
+                )
+                if rule["cap"]:
+                    basis = min(basis, rule["cap"])
+            check(terms.get("basis", basis) == basis, at)
             for side in ("employee", "employer"):
                 check(
-                    terms[side]
-                    == round_ratio(data["contribution_base"] * terms[side + "_rate"], 10000),
+                    terms[side] == round_ratio(basis * terms[side + "_rate"], 10000),
                     at,
                 )
             deductions += terms["employee"]
@@ -188,6 +242,8 @@ class Command(BaseCommand):
             installments = Counter()
             verify_bank(c, docs)
             verify_reviews(c)
+            verify_periods(c)
+            assets = {d.pk: d for d in docs if d.kind == "asset"}
             drawers = Counter()
             gl = Counter()
             expected = Counter()
@@ -386,6 +442,19 @@ class Command(BaseCommand):
                     expected["1500"] += d.total
                     expected["1510"] -= d.data.get("accumulated", 0)
                 if d.kind == "depreciation":
+                    asset = assets[d.data["asset"]]
+                    n = d.data["installment"]
+                    life = asset.data["life"]
+                    base = asset.total - asset.data["residual"] - asset.data.get("accumulated", 0)
+                    if asset.data.get("depreciation_method") == "Sum of digits":
+                        denominator = life * (life + 1) // 2
+                        prior = (n - 1) * (2 * life - n + 2) // 2
+                        due = round_ratio(base * (prior + life - n + 1), denominator) - round_ratio(
+                            base * prior, denominator
+                        )
+                    else:
+                        due = round_ratio(base * n, life) - round_ratio(base * (n - 1), life)
+                    check(d.total == due, at)
                     expected["1510"] -= d.total
                 if d.kind == "disposal":
                     expected["1500"] -= d.total

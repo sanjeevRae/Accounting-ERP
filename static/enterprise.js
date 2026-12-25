@@ -16,6 +16,7 @@ const controlForms = {
   request_goods: "Request goods",
   decide: "Review request",
   eligibility: "Fund eligibility",
+  fund_policy: "Contribution policy",
   preferences: "Company options",
   history_undo: "Reverse import",
   permissions: "Posting access",
@@ -321,6 +322,25 @@ function controlForm(kind, id) {
         memoField(false);
       submit = "Reverse batch";
       break;
+    case "fund_policy":
+      body =
+        select("fund", "Fund", opts(["SSF", "PF", "CIT"])) +
+        input("effective", "From payment date", S.today, "date") +
+        select("mode", "Rate policy", opts(["Fixed", "Manual"]), "Fixed", "") +
+        input("worker", "Employee %", 0, "number", "max=100") +
+        input("business", "Employer %", 0, "number", "max=100") +
+        input("cap", "Maximum base (NPR, zero for no limit)", 0, "number") +
+        input(
+          "reference",
+          "Authority or reference",
+          "",
+          "text",
+          "maxlength=100",
+        ) +
+        note(
+          "Fixed rates apply when a fund is used. Set eligibility separately. A manual rule ends fixed rates.",
+        );
+      break;
     case "eligibility": {
       const policies = S.preferences.funds?.[id] || {};
       body =
@@ -376,9 +396,7 @@ function controlForm(kind, id) {
           ["yes", "Requisitions only"],
           ["no", "Standard accountant"],
         ]) +
-        note(
-          "Requests only restricts the account to item lookup and its own requisitions. Company ledgers and vouchers are hidden.",
-        );
+        '<div class="full" id="postingRights"></div>';
       break;
     case "portal":
       body =
@@ -650,7 +668,7 @@ function controlsView() {
         .join("") +
       '<label class="full">Current period eliminations · optional, one per line<textarea name="eliminations" rows="3" placeholder="Debit code,Credit code,NPR,Reason"></textarea></label>' +
       button("Compare periods", "combine", "chart-column", "primary") +
-      '</div><div id="combined"></div>';
+      '</div><div id="branchHistory" class="bar"></div><div id="combined"></div>';
   } else if (tab === "Planning") {
     caption =
       "Estimates for review. No automatic journal or collection notice.";
@@ -707,7 +725,8 @@ function controlsView() {
         );
   } else if (tab === "Staff") {
     caption = "Employee principal balances and gross payroll by calendar year.";
-    actions = ctl("staff_advance") + ctl("department_budget");
+    actions =
+      ctl("staff_advance") + ctl("department_budget") + ctl("fund_policy");
     const actual = {},
       balances = {};
     for (const d of S.docs)
@@ -731,6 +750,22 @@ function controlsView() {
           money(balances[e.id] || 0),
           ctl("eligibility", e.id),
         ]),
+      ) +
+      title("Contribution policies by payment date") +
+      table(
+        ["Fund", "From", "Employee", "Employer", "Base cap", "Reference"],
+        (S.preferences.fund_policies || [])
+          .slice()
+          .reverse()
+          .map((r) => [
+            "",
+            r.fund,
+            r.effective,
+            r.mode === "Fixed" ? r.employee / 100 + "%" : "Manual",
+            r.mode === "Fixed" ? r.employer / 100 + "%" : "Manual",
+            r.cap ? money(r.cap) : "None",
+            esc(r.reference),
+          ]),
       ) +
       title("Department payroll budgets") +
       table(
@@ -901,18 +936,79 @@ function estimates() {
       ]),
     );
 }
+async function loadBranchHistory() {
+  const box = $("#branchHistory");
+  if (!box) return;
+  const data = await api({ action: "branch_history" });
+  if (!box.isConnected || !data.rows.length) return;
+  box.innerHTML =
+    select(
+      "savedBranch",
+      "Saved worksheets",
+      data.rows.map((r) => [
+        r.id,
+        r.title + " · " + r.start + " to " + r.end + " · #" + r.id,
+      ]),
+    ) + button("Open saved", "openWorksheet", "folder-open");
+  icons();
+}
+
+async function openWorksheet() {
+  const id = $("[name=savedBranch]").value;
+  if (!id) return toast("Select a saved worksheet.");
+  const box = $("#combined");
+  const saved = await api({ action: "branch_history", id });
+  if (!box.isConnected) return;
+  $(".planning [name=start]").value = saved.start;
+  $(".planning [name=end]").value = saved.end;
+  $(".planning [name=eliminations]").value = saved.eliminations;
+  for (const input of $$("[data-branch]"))
+    input.checked = saved.branches.includes(Number(input.dataset.branch));
+  renderComparison(box, saved.start, saved.end, saved.report, esc(saved.title));
+}
+
+function saveWorksheet() {
+  const box = $("#combined");
+  if (!box?.snapshot) return;
+  const { branches, eliminations, start, end, token } = box.snapshot;
+  show(
+    "Save branch worksheet",
+    '<form data-type="retain_worksheet">' +
+      hidden("token", token) +
+      hidden("branches", JSON.stringify(branches)) +
+      hidden("start", start) +
+      hidden("end", end) +
+      '<textarea hidden name="eliminations">' +
+      esc(eliminations) +
+      "</textarea><p>" +
+      esc(start) +
+      " to " +
+      esc(end) +
+      " · " +
+      branches.length +
+      " selected</p>" +
+      input("title", "Reference", "", "text", "maxlength=100") +
+      '<div class="error" role="alert"></div><footer><button class="primary">Save</button></footer></form>',
+  );
+}
+
 async function compareBranches() {
   const start = $(".planning [name=start]").value,
     end = $(".planning [name=end]").value;
   const container = $("#combined");
-  const data = await api({
+  const params = {
     action: "combined",
     eliminations: $(".planning [name=eliminations]").value,
     start,
     end,
     branches: $$("[data-branch]:checked").map((x) => Number(x.dataset.branch)),
-  });
+  };
+  const data = await api(params);
   if (!container.isConnected) return;
+  renderComparison(container, start, end, data, null, params);
+}
+function renderComparison(container, start, end, data, title, params) {
+  container.snapshot = params ? { ...params, token: data.token } : null;
   const total = (kind, k) =>
     sum(
       data.rows.filter((r) => r.kind === kind),
@@ -929,6 +1025,11 @@ async function compareBranches() {
   const metric = (name, value) => ["", name, value];
   container.innerHTML =
     '<div class="bar">' +
+    (title
+      ? "Saved · " + title + " · "
+      : S.write && params.branches.includes(S.company.id)
+        ? button("Save worksheet", "saveWorksheet", "save")
+        : "") +
     esc(data.branches.join(" + ")) +
     " · " +
     esc(start) +
@@ -1000,6 +1101,7 @@ async function compareBranches() {
           ]),
         )
       : "");
+  icons();
 }
 function documentTools(d) {
   let out = d.kind === "accrual" ? adjustmentDetail(d.data) : "";
@@ -1155,6 +1257,12 @@ function controlAction(key, arg) {
       break;
     case "estimates":
       estimates();
+      break;
+    case "openWorksheet":
+      openWorksheet().catch((e) => toast(e.message));
+      break;
+    case "saveWorksheet":
+      saveWorksheet();
       break;
     case "combine":
       compareBranches().catch((e) => toast(e.message));

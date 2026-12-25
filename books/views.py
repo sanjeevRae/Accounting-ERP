@@ -170,7 +170,7 @@ def state(request, data):
         else {
             k: v
             for k, v in c.preferences.items()
-            if k not in ("budgets", "funds", "automatic_interest", "reminders")
+            if k not in ("budgets", "funds", "fund_policies", "automatic_interest", "reminders")
         },
         access=m.access,
         approvals=list(
@@ -255,7 +255,10 @@ def state(request, data):
                 .values("id", "state", "kind", "party_id", "invoice__number", "created")[:50]
             )
         result["layout"] = c.billlayout_set.values("id", "heading", "footer", "paper").last()
-        result["attendance"] = list(c.attendance_set.order_by("-day", "employee_id").values())
+        result["attendance"] = [
+            dict(r, bs_period=str(bs.date.from_datetime_date(r["day"]))[:7])
+            for r in c.attendance_set.order_by("-day", "employee_id").values()
+        ]
         result["members"] = list(c.membership_set.values("user__username", "role", "access"))
         result["links"] = list(
             c.portal_set.values("user__username", "employee_id", "party_id", "allowance")
@@ -469,6 +472,10 @@ def api(request):
 
                 m = request.user.membership_set.get(company_id=data["cid"], role="Owner")
                 return JsonResponse(calculate(m.company, data))
+            if action == "branch_history":
+                from .enterprise import worksheets
+
+                return JsonResponse(worksheets(request.user, data))
             if action == "combined":
                 from .enterprise import combined
 
@@ -596,7 +603,15 @@ def api(request):
                 from .reports import portfolio
 
                 return JsonResponse(portfolio(request.user, data))
-            if action in ("history", "audit", "account_book", "review_desk"):
+            if action in (
+                "history",
+                "audit",
+                "account_book",
+                "review_desk",
+                "period_summary",
+                "confirmation_preview",
+                "period_history",
+            ):
                 membership = (
                     book_memberships(request.user)
                     .select_related("company")
@@ -607,6 +622,21 @@ def api(request):
                     and data.get("scope") == scope(membership),
                     "Access changed. Reload the workspace.",
                 )
+                if action in ("period_summary", "period_history", "confirmation_preview"):
+                    from .periods import confirmation, files, summary, windows
+
+                    if action == "confirmation_preview":
+                        return JsonResponse(confirmation(membership, data))
+                    if action == "period_history":
+                        from .engine import fetch
+                        from .models import PeriodFile
+
+                        windows(membership, data)
+                        record = fetch(PeriodFile, membership.company, data["id"])
+                        return JsonResponse(record.report)
+                    return JsonResponse(
+                        dict(report=summary(membership, data), files=files(membership, data))
+                    )
                 if action == "review_desk":
                     from .review import desk
 

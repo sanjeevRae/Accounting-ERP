@@ -254,6 +254,35 @@ class PostingTests(TestCase):
         self.assertEqual(self.balance("4000"), -10000)
         self.assertEqual(sum(x["closing"] for x in rows.values()), 0)
 
+    def test_saved_branch_workpaper(self):
+        from .enterprise import combined, worksheets
+
+        branch = create_company(self.user, dict(name="Warehouse"))
+        opts = dict(
+            start=self.day,
+            end=self.day,
+            branches=[self.c.pk, branch.pk],
+            eliminations="4000,5100,90,Branch sale",
+        )
+        report = combined(self.user, opts)
+        self.do("expense", amount=10, memo="Freight", account="5300")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.do("retain_worksheet", **opts, title="Before", token=report["token"])
+        report = combined(self.user, opts)
+        sheet = self.do("retain_worksheet", **opts, title="After", token=report["token"])[
+            "branch_sheet"
+        ]
+        self.assertEqual(worksheets(self.user, dict(cid=self.c.pk, id=sheet))["report"], report)
+        self.reconcile()
+        other = User.objects.create_user("branch-viewer")
+        self.do("member", username=other.username, role="Accountant")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            worksheets(other, dict(cid=self.c.pk, id=sheet))
+        branch.membership_set.update(access={"requests_only": True})
+        self.assertFalse(worksheets(self.user, dict(cid=self.c.pk))["rows"])
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            worksheets(self.user, dict(cid=self.c.pk, id=sheet))
+
     def test_packs_fifo_freight_promotion_and_holds(self):
         self.do(
             "product_policy",
@@ -670,6 +699,33 @@ class PostingTests(TestCase):
         self.c.event_set.filter(pk=self.c.event_set.first().pk).update(message="edited")
         with self.assertRaises(CommandError):
             check(content)
+
+    def test_period_contribution_policy(self):
+        self.do("employee", code="T", name="Test", department="Sales", salary=10000)
+        employee = self.c.employee_set.get().pk
+        rule = dict(
+            effective=self.day,
+            fund="PF",
+            mode="Fixed",
+            worker=4,
+            business=6,
+            cap=2500,
+            reference="Test terms",
+        )
+        self.do("fund_policy", **rule)
+        args = dict(
+            cash="1010", period=self.day[:7], employees=[dict(employee=employee, amount=10000)]
+        )
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.do("pay_run", **args, PF_employee=4, PF_employer=6)
+        with self.assertRaisesRegex(ValueError, "approved"):
+            self.do("pay_run", **args, PF_employee=5, PF_employer=6, fund_revision=1)
+        self.do("pay_run", **args, PF_employee=4, PF_employer=6, fund_revision=1)
+        self.assertEqual(self.balance("PAYPF"), -25000)
+        self.assertEqual(self.balance("1010"), -990000)
+        with self.assertRaisesRegex(ValueError, "posted"):
+            self.do("fund_policy", **rule)
+        self.reconcile()
 
     def test_fund_eligibility_blocks_batch(self):
         self.do("employee", code="E", name="Test", department="Sales", salary=10000)
@@ -1493,11 +1549,21 @@ class PostingTests(TestCase):
         d = self.do("tax_payment", purpose="VAT", offset="5.20", amount="7.80", memo="VAT")
         self.assertEqual(self.balance("2100"), 0)
         self.assertEqual(self.balance("1300"), 0)
+        from .periods import summary
+
+        def review_tax():
+            report = summary(self.c.membership_set.get(), dict(start=self.day, end=self.day))
+            self.assertFalse(any(value for _, value in report["checks"]))
+            return report["tax_activity"]
+
+        self.assertFalse(any(review_tax().values()))
         self.reconcile()
         self.reverse(d)
         self.assertEqual(self.balance("1300"), 520)
         self.do("expense", amount=100, tds=10, memo="Rent", account="5300")
+        self.assertEqual(review_tax(), {"1300": 520, "2100": -1300, "1310": 0, "2200": -1000})
         self.do("tax_payment", purpose="TDS", amount=10, memo="Withholding")
+        self.assertEqual(review_tax()["2200"], 0)
         self.assertEqual(self.balance("2200"), 0)
         self.reconcile()
 
@@ -2035,6 +2101,307 @@ class PostingTests(TestCase):
         self.assertEqual(shift.expected, 4475)
         self.reconcile()
 
+    def test_period_independent_signoff_stale_and_duplicates(self):
+        from .periods import files, summary
+        from .review import desk
+
+        auditor = User.objects.create_user("period-auditor")
+        self.do("member", username=auditor.username, role="Auditor")
+        m = self.c.membership_set.get(user=auditor)
+        docs = [
+            self.do("expense", account="5300", cash="1000", amount="123.45", memo="Rent")
+            for i in range(2)
+        ]
+        options = dict(start=self.day, end=self.day, size="1", materiality="120", seed="A")
+        report = summary(m, options)
+        self.assertEqual(report["counts"]["flag_Possible duplicate"], 2)
+        self.assertEqual(report["lows"]["1000"][0], -24690)
+        self.assertEqual(report["sample"], summary(m, options)["sample"])
+        self.assertEqual(report["debit"], 24690)
+
+        def decide(user, stage, opts=options):
+            hist = files(m, opts)
+            return execute(
+                user,
+                self.c.id,
+                dict(
+                    opts,
+                    action="period_decision",
+                    key=str(uuid4()),
+                    revision=summary(m, opts)["revision"],
+                    latest=hist[0]["id"] if hist else 0,
+                    note="Reviewed",
+                    stage=stage,
+                ),
+            )
+
+        decide(self.user, "Prepare")
+        with self.assertRaisesRegex(ValueError, "material"):
+            decide(auditor, "Sign")
+        for doc in docs:
+            execute(
+                auditor,
+                self.c.id,
+                dict(
+                    action="voucher_review",
+                    key=str(uuid4()),
+                    id=doc.pk,
+                    decision="Verify",
+                    version=desk(m, dict(id=doc.pk))["version"],
+                ),
+            )
+        self.assertFalse(files(m, options)[0]["current"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            decide(auditor, "Sign")
+        decide(self.user, "Prepare")
+        with self.assertRaisesRegex(ValueError, "independent"):
+            decide(self.user, "Sign")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            decide(auditor, "Sign", dict(options, seed="another"))
+        result = decide(auditor, "Sign")
+        self.assertEqual(files(m, options)[0]["id"], result["period_file"])
+        self.assertIsNone(self.c.lock)
+        with self.assertRaises(ValueError):
+            decide(auditor, "Sign")
+        self.reconcile()
+        from django.core.management import CommandError
+
+        self.c.periodfile_set.filter(pk=result["period_file"]).update(note="Altered")
+        with self.assertRaisesRegex(CommandError, "period_file"):
+            self.reconcile()
+
+    def test_period_confirmations_and_cutoff(self):
+        from .periods import confirmation, summary
+
+        member = self.c.membership_set.get()
+        earlier = str(localdate() - timedelta(days=1))
+        data = dict(start=earlier, end=self.day, party=self.customer)
+        d = self.do(
+            "sale",
+            day=earlier,
+            party=self.customer,
+            lines=[dict(product=self.service, qty=2, price=110)],
+        )
+        receipt = self.do("receipt", party=self.customer, lines=[dict(invoice=d.pk, amount=20)])
+        r = confirmation(member, data)
+        self.assertEqual(r["balance"], 20000)
+        check = self.do("confirm_balance", **data, balance=20000, note="Requested")["confirmation"]
+        with self.assertRaisesRegex(ValueError, "already open"):
+            self.do("confirm_balance", **data, balance=20000, note="Again")
+        self.do(
+            "confirm_balance",
+            **data,
+            balance=20000,
+            note="Letter",
+            request=check,
+            side="Dr",
+            answer="200",
+        )
+        self.assertEqual(confirmation(member, data)["checks"][0]["answer"], 20000)
+        self.reverse(receipt)
+        with self.assertRaisesRegex(ValueError, "Balance changed"):
+            self.do("confirm_balance", **data, balance=20000, note="Wrong balance")
+        self.assertEqual(confirmation(member, data)["balance"], 22000)
+        for day in [earlier, self.day]:
+            self.assertFalse(
+                any(v for k, v in summary(member, dict(start=earlier, end=day))["checks"])
+            )
+        self.reconcile()
+
+    def test_period_two_stage_and_permissions(self):
+        from .review import desk
+
+        users = [User.objects.create_user(f"review{i}") for i in range(2)]
+        for user in users:
+            self.do("member", username=user.username, role="Accountant")
+        self.do("journal_policy", review="yes", second_review=50)
+
+        def submit(n):
+            return self.do(
+                "journal",
+                memo="Capital",
+                lines=[dict(account="1010", debit=n), dict(account="3000", credit=n)],
+            )["pending"]
+
+        def decide(user, pk):
+            return execute(
+                user,
+                self.c.pk,
+                dict(key=str(uuid4()), action="journal_review", id=pk, decision="Approved"),
+            )
+
+        small = submit(49)
+        self.assertIn("doc", decide(users[0], small))
+        big = submit(50)
+        self.assertIn("pending", decide(users[0], big))
+        self.assertEqual(self.balance("1010"), 4900)
+        with self.assertRaisesRegex(ValueError, "Another reviewer"):
+            decide(users[0], big)
+        self.do("permissions", username=users[0].username, denied=["journal_review", "reversal"])
+        with self.assertRaisesRegex(ValueError, "expired"):
+            decide(users[1], big)
+        with self.assertRaisesRegex(ValueError, "restricted"):
+            decide(users[0], big)
+        self.do("permissions", username=users[0].username, denied=[])
+        d = decide(users[1], big)
+        self.assertEqual(self.balance("1010"), 9900)
+        self.do("member", username=users[0].username, role="Auditor")
+        self.assertNotIn(
+            "Verify", desk(self.c.membership_set.get(user=users[0]), dict(id=d["doc"]))["choices"]
+        )
+        self.reconcile()
+
+    def test_period_register_transfers(self):
+        self.do("open_shift", opening=100)
+        shift = self.c.shift_set.get()
+
+        def move(src, dest, n):
+            return self.do(
+                "funds",
+                purpose="Transfer",
+                cash=src,
+                destination=dest,
+                amount=n,
+                drawer=shift.pk,
+                memo="Safe",
+            )
+
+        drop = move("1000", "1010", 60)
+        self.reverse(drop)
+        move("1010", "1000", 12)
+        move("1000", "1010", 20)
+        self.do("close_shift", counted="92", expected_drawer=92)
+        self.assertEqual(self.c.shift_set.get().expected, 9200)
+        with self.assertRaises(ValueError):
+            move("1000", "1010", 10)
+        self.reconcile()
+
+    def test_period_bs_attendance_and_overlap(self):
+        from .payroll import salary_window
+
+        self.do("employee", code="P", name="Team", department="Office", salary=1000)
+        emp = self.c.employee_set.get()
+        start, end = salary_window("2081-04", "BS")
+        for day in (start, end):
+            self.do("attendance", employee=emp.pk, status="Present", day=str(day), overtime=30)
+        d = self.do(
+            "payroll",
+            employee=emp.pk,
+            calendar="BS",
+            period="2081-04",
+            day=str(end),
+            use_attendance="yes",
+            hour_rate=50,
+            amount=1050,
+        )
+        self.assertEqual(d.total, 105000)
+        self.assertEqual(d.data["period_start"], str(start))
+        with self.assertRaisesRegex(ValueError, "already paid"):
+            self.do("payroll", employee=emp.pk, period=str(end)[:7], amount=1000)
+        with self.assertRaisesRegex(ValueError, "already posted"):
+            self.do("attendance", employee=emp.pk, day=str(start), status="Absent")
+        with self.assertRaises(ValueError):
+            salary_window("2081-13", "BS")
+        self.reconcile()
+
+    def test_period_accelerated_and_deferrals(self):
+        asset = self.do(
+            "asset",
+            depreciation_method="Sum of digits",
+            life=3,
+            amount=700,
+            residual=100,
+            day="2023-01-01",
+            memo="Press",
+        )
+        for i, want in enumerate([30000, 20000, 10000], 2):
+            d = self.do("depreciation", asset=asset.id, day=f"2023-0{i}-01")
+            self.assertEqual(d.total, want)
+        self.do("account", name="Deferred revenue", code="2550", kind="Liability")
+        schedule = dict(
+            start=self.day,
+            method="Deferred income",
+            months=3,
+            total=100,
+            debit="2550",
+            credit="4100",
+            memo="Retainer",
+        )
+        with self.assertRaisesRegex(ValueError, "ledger classes"):
+            self.do("schedule", **dict(schedule, debit="1000"))
+        sid = self.do("schedule", **schedule)["id"]
+        self.do("installment", id=sid, due=self.day)
+        self.assertEqual(self.balance("4100"), -3333)
+        self.reconcile()
+
+    def test_period_console_recovery(self):
+        from unittest.mock import patch
+
+        import pyotp
+        from django.core.management import CommandError, call_command
+
+        from .management.commands import rotate_authenticator as console
+        from .models import AuthFactor, Device
+        from .security import vault
+
+        self.user.set_password("Example-Password-324!")
+        self.user.save()
+        old = AuthFactor.objects.create(
+            user=self.user, encrypted=vault().encrypt(pyotp.random_base32().encode()), counter=-1
+        )
+        device = Device.objects.create(user=self.user, identifier="test", agent="test")
+
+        def rotate():
+            call_command(
+                "rotate_authenticator", self.user.username, reason="Ticket 42", verbosity=0
+            )
+
+        with (
+            self.settings(DEMO=False),
+            patch.object(console, "getpass", return_value="Example-Password-324!"),
+        ):
+            with (
+                patch.object(console, "enroll", return_value="bad"),
+                self.assertRaises(CommandError),
+            ):
+                rotate()
+            self.assertTrue(AuthFactor.objects.filter(pk=old.pk).exists())
+            with patch.object(console, "enroll", side_effect=lambda s: pyotp.TOTP(s).now()):
+                rotate()
+        self.assertNotEqual(AuthFactor.objects.get(user=self.user).pk, old.pk)
+        device.refresh_from_db()
+        self.assertTrue(device.revoked)
+        self.assertIn("Ticket 42", self.c.event_set.latest("pk").message)
+
+    def test_period_full_fiscal_year(self):
+        import nepali_datetime as bs
+
+        from .finance import closing_preview
+        from .periods import summary
+        from .worksheets import boundaries
+
+        start, end, _ = boundaries(2080)
+        for n in range(12):
+            day = str(bs.date(2080 + (n + 3) // 12, (n + 3) % 12 + 1, 1).to_datetime_date())
+            bill = self.do(
+                "sale",
+                day=day,
+                party=self.customer,
+                lines=[dict(product=self.service, price=500, qty=1)],
+            )
+            self.do(
+                "receipt", day=day, party=self.customer, lines=[dict(invoice=bill.pk, amount=500)]
+            )
+            self.do("expense", day=day, memo=f"Rent {n}", account="5300", amount=125)
+        report = summary(self.c.membership_set.get(), dict(start=str(start), end=str(end)))
+        self.assertFalse(any(v for k, v in report["checks"]))
+        self.assertEqual(report["population"], 36)
+        preview = closing_preview(self.c)
+        self.assertEqual(preview["net"], 450000)
+        self.do("fiscal_close", token_id=preview["token"], confirm=preview["day"])
+        self.assertEqual(self.balance("3100"), -450000)
+        self.reconcile()
+
     def setUp(self):
         self.user = User.objects.create_user("test-owner")
         self.c = create_company(self.user, {"name": "Test", "vat": 13})
@@ -2555,6 +2922,12 @@ class PostingTests(TestCase):
             lines=[dict(invoice=doc.id, amount="2640.30")],
         )
         self.assertEqual(pay.data["exchange"], -970)
+        from .periods import currency_activity
+
+        self.assertEqual(
+            currency_activity(self.c, localdate(), localdate()),
+            [["USD", "sale", 0, 264030, 264030, 0, 970]],
+        )
         self.assertEqual(self.balance("4100"), -970)
         self.assertEqual(remaining(doc), 0)
         other = User.objects.create_user("invisible")

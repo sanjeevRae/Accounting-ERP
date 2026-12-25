@@ -161,12 +161,31 @@ def schedule_action(c, user, action, data):
             and not any(a.code.startswith("LN") for a in (debit, credit)),
             "Select two different non-control accounts.",
         )
+        method = data.get("method", "General")
+        types = {
+            "Prepaid expense": ("Expense", "Asset"),
+            "Deferred income": ("Liability", "Income"),
+            "Accrued expense": ("Expense", "Liability"),
+            "Accrued income": ("Asset", "Income"),
+        }
+        if method != "General":
+            require(
+                method in types
+                and types[method] == (debit.kind, credit.kind)
+                and not debit.book
+                and not credit.book,
+                "Choose the matching non-cash ledger classes.",
+            )
+        memo = field(data, "memo", 250)
+        if method != "General":
+            memo = f"{method} · {memo}"
+            require(len(memo) <= 250, "Shorten the schedule description.")
         s = Schedule.objects.create(
             automatic=user if data.get("automatic") == "yes" else None,
             company=c,
             start=day,
             due=day,
-            memo=field(data, "memo", 250),
+            memo=memo,
             total=total,
             months=months,
             debit=debit,
@@ -259,8 +278,20 @@ def finance(c, user, role, action, data):
 
             payload["series"] = fetch(Series, c, data["series"]).pk
         payload.update(project_share(c, data))
+        threshold = c.preferences.get("second_review", 0)
+        two_stage = bool(threshold and total >= threshold)
+        if two_stage:
+            reviewers = [
+                m
+                for m in c.membership_set.filter(
+                    role__in=["Owner", "Accountant"], user__is_active=True
+                ).exclude(user=user)
+                if not m.access.get("requests_only")
+                and "journal_review" not in m.access.get("denied", [])
+            ]
+            require(len(reviewers) >= 2, "Two other authorized reviewers are required.")
         req = JournalRequest.objects.create(
-            company=c, author=user, day=day, payload=payload, total=total
+            company=c, author=user, day=day, payload=payload, total=total, two_stage=two_stage
         )
         return f"Submitted journal #{req.pk} for review", {"pending": req.pk}
     if action == "journal_review":
@@ -269,6 +300,26 @@ def finance(c, user, role, action, data):
             req.status == "Pending" and req.author != user,
             "A different reviewer must decide a pending journal.",
         )
+        require(req.first_approver_id != user.pk, "Another reviewer must make the final decision.")
+        if req.two_stage and not req.first_approver_id and data.get("decision") == "Approved":
+            from django.utils.timezone import now
+
+            req.first_approver = user
+            req.first_approved_at = now()
+            req.save(update_fields=["first_approver", "first_approved_at"])
+            return f"First approval for journal #{req.pk}", {"pending": req.pk}
+        if req.two_stage and data.get("decision") == "Approved":
+            first = c.membership_set.filter(
+                user_id=req.first_approver_id,
+                role__in=["Owner", "Accountant"],
+                user__is_active=True,
+            ).first()
+            require(
+                first
+                and not first.access.get("requests_only")
+                and "journal_review" not in first.access.get("denied", []),
+                "First approval expired. Reject and resubmit.",
+            )
         req.reviewer = user
         req.status = field(data, "decision", 12)
         require(req.status in ("Approved", "Rejected"), "Choose an approval decision.")
@@ -289,8 +340,11 @@ def finance(c, user, role, action, data):
         rows = data.get("employees")
         require(isinstance(rows, list) and 1 <= len(rows) <= 100, "Select 1–100 employees per run.")
         period = field(data, "period", 7)
+        from .payroll import salary_window
+
+        calendar_type = data.get("calendar", "AD")
         require(
-            read_day(period + "-01") <= read_day(data.get("day")),
+            salary_window(period, calendar_type)[0] <= read_day(data.get("day")),
             "Salary month starts after the posting date.",
         )
         ids = []
@@ -303,6 +357,8 @@ def finance(c, user, role, action, data):
                 dict(
                     day=data.get("day"),
                     period=period,
+                    calendar=calendar_type,
+                    fund_revision=data.get("fund_revision"),
                     cash=data.get("cash"),
                     employee=row["employee"],
                     amount=row.get("amount"),
@@ -329,6 +385,16 @@ def finance(c, user, role, action, data):
             flag == "no" or c.membership_set.filter(role="Accountant").exists(),
             "Add an accountant to provide a second reviewer first.",
         )
+        threshold = (
+            amount(data["second_review"])
+            if "second_review" in data
+            else c.preferences.get("second_review", 0)
+        )
+        require(
+            flag == "yes" or not threshold or "second_review" not in data,
+            "Enable journal review before setting a second approval.",
+        )
+        c.preferences["second_review"] = threshold if flag == "yes" else 0
         c.review_journals = flag == "yes"
         guard = data.get(
             "resolve_before_close", "yes" if c.preferences.get("resolve_before_close") else "no"
@@ -337,7 +403,7 @@ def finance(c, user, role, action, data):
         c.preferences["resolve_before_close"] = guard == "yes"
         c.save(update_fields=["review_journals", "preferences"])
         return (
-            f"Require manual journal review → {flag} · Resolve issues before closing → {guard}",
+            f"Manual journal review {flag} · Second review threshold {c.preferences['second_review'] / 100:.2f} · Resolve before close {guard}",
             {},
         )
     if action == "credit_limit":
@@ -402,6 +468,8 @@ def finance_state(c, role):
                 "day",
                 "author__username",
                 "reviewer__username",
+                "first_approver__username",
+                "two_stage",
                 "status",
                 "total",
                 "payload",
@@ -411,3 +479,14 @@ def finance_state(c, role):
         )
     )
     return dict(schedules=schedules, reviews=reviews, reviewJournals=c.review_journals)
+
+
+def depreciation_value(info, basis, index):
+    life = info["life"]
+
+    def cumulative(n):
+        if info.get("depreciation_method") == "Sum of digits":
+            return rounded(basis * n * (2 * life - n + 1), life * (life + 1))
+        return rounded(basis * n, life)
+
+    return cumulative(index) - cumulative(index - 1)

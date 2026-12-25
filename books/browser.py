@@ -9,6 +9,76 @@ from playwright.sync_api import expect, sync_playwright
 
 @override_settings(DEMO=False, PRODUCTION=False)
 class BrowserTests(StaticLiveServerTestCase):
+    def test_period_center(self):
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+        from django.utils.timezone import localdate
+
+        from .engine import create_company, execute
+        from .review import desk
+
+        password = "Sample-Book-792!"
+        owner, auditor = [
+            User.objects.create_user(n, password=password) for n in ("preparer", "auditor")
+        ]
+        c = create_company(owner, dict(name="Shop", vat=13))
+
+        def post(user, action, **fields):
+            return execute(
+                user, c.pk, dict(action=action, key=str(uuid4()), day=str(localdate()), **fields)
+            )
+
+        post(owner, "member", username=auditor.username, role="Auditor")
+        party = post(owner, "party", kind="customer", name="Customer")["id"]
+        doc = post(owner, "expense", memo="Rent", amount=125, account="5300")["doc"]
+        version = desk(c.membership_set.get(user=auditor), dict(id=doc))["version"]
+        post(auditor, "voucher_review", id=doc, decision="Verify", version=version, note="Checked")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=which("chromium"))
+            errors = []
+            for user, stage in [(owner, "Prepare"), (auditor, "Sign")]:
+                page = browser.new_page()
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.set_default_timeout(8000)
+                page.goto(self.live_server_url)
+
+                def click(key):
+                    page.locator(f'[data-go="{key}"]:visible').first.click()
+
+                def submit():
+                    page.locator("form button.primary").click()
+                    page.locator("#modal").wait_for(state="hidden")
+
+                page.fill("[name=username]", user.username)
+                page.fill("[name=password]", password)
+                submit()
+                click("periods")
+                expect(page.locator("#periodBody")).to_contain_text("Balanced")
+                click("tab:Audit sample")
+                expect(page.locator("#periodBody")).to_contain_text("Verified")
+                click("periodStage:" + stage)
+                page.fill("#modal [name=note]", stage + " complete")
+                submit()
+                expect(page.locator("#periodBody")).to_contain_text(stage + " complete")
+                if user == auditor:
+                    click("tab:Balances")
+                    page.select_option("[name=checkParty]", str(party))
+                    click("balancePreview")
+                    page.fill("#modal [name=note]", "Request A")
+                    submit()
+                    click("tab:Tax")
+                    expect(page.locator("#periodBody")).to_contain_text("Tax ledgers")
+                    click("tab:Checklist")
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    expect(page.locator("#periodBody")).to_contain_text("Balanced")
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+                page.close()
+            browser.close()
+            self.assertFalse(errors)
+        self.assertEqual(c.periodfile_set.count(), 2)
+        self.assertEqual(c.balancecheck_set.count(), 1)
+
     def test_counter_checkout(self):
         from uuid import uuid4
 
@@ -125,6 +195,7 @@ class BrowserTests(StaticLiveServerTestCase):
         post("account", code="1022", name="Wallet", kind="Asset", book="bank")
         post("product", name="Repair", sku="REP", stock="no", price=100, unit="hrs", taxable="yes")
         post("open_shift", opening=5)
+        shift_id = c.shift_set.get().pk
         doc = post(
             "journal",
             memo="Capital",
@@ -182,6 +253,22 @@ class BrowserTests(StaticLiveServerTestCase):
                     click("tab:Day close")
                     expect(page.locator(".sheet")).to_contain_text("85.00")
                     expect(page.locator(".sheet")).to_contain_text("Net billed")
+                    click("drawerTransfer")
+                    page.select_option("[name=drawer]", index=1)
+                    page.select_option("[name=cash]", "1000")
+                    page.fill("[name=amount]", "10")
+                    page.fill("[name=memo]", "Deposit till cash")
+                    expect(page.locator(".saving")).to_have_text("Draft saved")
+                    page.reload()
+                    page.locator(".draftrow").filter(has_text="Funds transfer").get_by_text(
+                        "Resume"
+                    ).click()
+                    expect(page.locator("[name=drawer]")).to_have_value(str(shift_id))
+                    expect(page.locator("[name=memo]")).to_have_value("Deposit till cash")
+                    submit()
+                    expect(page.locator("#modal")).to_contain_text("Deposit till cash")
+                    click("close")
+                    expect(page.locator(".sheet")).to_contain_text("75.00")
                     click("review")
                     click(f"reviewDoc:{doc}")
                     page.fill("[name=note]", "Check amount")
@@ -875,6 +962,7 @@ class BrowserTests(StaticLiveServerTestCase):
             expect(page.locator("dialog")).to_contain_text("SAL-")
             click("close")
             page.get_by_text("Pay salary", exact=True).click()
+            page.select_option("[name=calendar]", "BS")
             page.get_by_text("Attendance and additional earnings", exact=True).click()
             page.select_option("[name=use_attendance]", "yes")
             fill(hour_rate=200)
@@ -1023,6 +1111,18 @@ class BrowserTests(StaticLiveServerTestCase):
                 click("tab:" + tab)
             click("combine")
             expect(page.locator("#combined")).to_contain_text("Cash runway")
+            click("saveWorksheet")
+            fill(title="Branch review")
+            submit()
+            page.locator("[name=savedBranch]").select_option(index=1)
+            click("openWorksheet")
+            expect(page.locator("#combined")).to_contain_text("Saved · Branch review")
+            click("tab:Staff")
+            click("new:fund_policy:")
+            page.select_option("form [name=fund]", "PF")
+            fill(worker=5, business=5, cap=20000, reference="Internal PF policy")
+            submit()
+            expect(page.locator(".sheet")).to_contain_text("Internal PF policy")
             click("tab:Policies")
             click("new:series:")
             fill(name="Cash", prefix="CS", start=7)

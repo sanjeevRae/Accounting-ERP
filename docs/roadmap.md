@@ -2,6 +2,13 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Period review and payroll
+
+- [x] Add twelve closing checks, review indicators, samples, materiality, confirmations, independent sign-off and event-linked evidence.
+- [x] Add typed schedules, monthly sum of digits depreciation, foreign invoice activity and tax movement reconciliation.
+- [x] Support BS salary periods, dated contribution controls, register transfers, retained branch comparisons, journal approval limits and console recovery.
+- [x] Exercise a BS year end and a synthetic review of 100,000 journals. See [workflows and limits](development-plan.md).
+
 ## Accounting and retail
 
 - [x] Add auditor and cashier access, voucher verification, issue tracking and an optional closing control.
@@ -93,14 +100,14 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [ ] Nepal statutory invoice templates, jurisdiction-specific tax category rules, payroll deductions and reporting. Verify permitted billing methods before issuing official invoices.
 - [ ] Rehearse migration of existing customers, outstanding invoices, assets and stock with real references and an approved opening journal. Resolve migration conflicts in reserved account codes.
 - [ ] Verify annual closing, retained earnings, VAT filings, TDS categories, return numbering, tax on asset disposals, stock write-downs and backdated adjustments against accountant-approved cases.
-- [ ] Complete privacy design for payroll totals and staff duties. Add secure administrative recovery, external audit retention, live scanner verification, data retention controls and independent testing.
+- [ ] Complete privacy design for payroll totals and staff duties. Validate console recovery procedures and add external audit retention, live scanner verification, data retention controls and independent testing.
 - [ ] Profile large books with the intended number of active users. Move remaining client-side rollups, exports and searches to server-side pagination. Test high availability, transaction recovery, failover and key rotation.
 
 ### Extended workflows
 
 - [ ] Multiple pending receipts per order, credit overrides, tracked counts and manufacturing, GS1 labels and supplier invoice line import.
 - [ ] Automated intercompany transactions and matching, separate foreign currency ledgers, bank feeds and cross-date or mixed-direction settlement batches.
-- [ ] Leave accrual and statutory payroll, fixed-asset tax books, approval thresholds and configurable approval chains.
+- [ ] Leave accrual and statutory payroll, fixed-asset tax books, approval thresholds outside journals and configurable approval chains.
 - [ ] Production planning, automatic labor absorption, offline cold start, and physical printer and scanner validation.
 - [ ] Advanced CRM activities, documents and OCR, project budgets and time tracking, integrations and scenario forecasting. AI and IRD submission remain excluded.
 
@@ -122,8 +129,8 @@ The pilot delivers selected workflows across the requested modules. These accept
 | Area | What still needs to be delivered or verified |
 | --- | --- |
 | Billing | Live QR collection, provider confirmation, live email delivery verification, flexible page design and offline cold start with device conflict handling |
-| Ledger | Templates for non-journal vouchers, automatic group consolidation, persistent elimination history and cross-branch trading |
-| Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts, BS payroll periods and leave accrual |
+| Ledger | Templates for non-journal vouchers, automatic group consolidation, automated eliminations and cross-branch trading |
+| Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts and leave accrual |
 | Stock | Tracked opening imports and production, multiple concurrent shipments per order and date-specific lots within a single purchase line |
 | Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |
 | Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and correction of openings with later activity |

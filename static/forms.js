@@ -407,7 +407,7 @@ function form(kind, id) {
     body =
       hidden("asset", id) +
       todayField() +
-      `<p>Post the next straight-line installment on ${esc(original.memo)}. Cost NPR ${fmt(original.total)}, residual NPR ${fmt(original.data.residual)}, life ${original.data.life} months.</p>`;
+      `<p>Post the next installment on ${esc(original.memo)}. Cost NPR ${fmt(original.total)}, residual NPR ${fmt(original.data.residual)}, life ${original.data.life} months.</p>`;
   } else if (["expense", "asset", "payroll"].includes(kind)) {
     body =
       todayField() +
@@ -420,6 +420,16 @@ function form(kind, id) {
       memoField(false);
     if (kind === "asset")
       body +=
+        select(
+          "depreciation_method",
+          "Method",
+          [
+            ["Straight line", "Straight line"],
+            ["Sum of digits", "Sum of digits · accelerated"],
+          ],
+          "Straight line",
+          "",
+        ) +
         input("life", "Useful life (months)", 60, "number", 'max="1200"') +
         input("residual", "Residual value (NPR)", 0, "number");
     if (kind === "expense")
@@ -440,7 +450,7 @@ function form(kind, id) {
       body =
         hidden("employee", id) +
         attendanceFields() +
-        input("period", "Salary month (AD)", S.today.slice(0, 7), "month") +
+        salaryMonthFields() +
         body
           .replace(
             'name="amount" value=""',
@@ -811,8 +821,11 @@ function calculate() {
                 (s, k) =>
                   s +
                   round(
-                    (scaled(value("contribution_base")) || net) *
-                      scaled(value(k + "_employee")),
+                    contributionBasis(
+                      k,
+                      value("day"),
+                      scaled(value("contribution_base")) || net,
+                    ) * scaled(value(k + "_employee")),
                     10000n,
                   ),
                 0n,
@@ -931,6 +944,8 @@ document.addEventListener("submit", async (e) => {
       return { account: ledger.value, amount: paid.value };
     });
   }
+  if (action === "permissions" && $("#postingRights input"))
+    data.denied = $$("#postingRights input:checked").map((t) => t.value);
   if (action === "valuation") data.rates = closingRates(form);
   if (action === "pay_run") data.employees = payRows();
   if (action === "match_exact")
@@ -951,6 +966,7 @@ document.addEventListener("submit", async (e) => {
       delete data[el.name];
     }
   }
+  if (action === "retain_worksheet") data.branches = JSON.parse(data.branches);
   if (data.book === "regular") delete data.book;
   if (["purchase", "sale", "quote", "pos", "order", "expense"].includes(action))
     data.expected_vat = vatFor(data.day);

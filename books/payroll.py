@@ -11,6 +11,11 @@ def payroll_entries(c, accounts, data, info, cash, gross, tds):
         else gross
     )
     require(0 < base <= gross, "Contribution base must be positive and within gross salary.")
+    policies = c.preferences.get("fund_policies", [])
+    require(
+        not policies or str(data.get("fund_revision")) == str(len(policies)),
+        "Contribution rules changed. Refresh payroll.",
+    )
     employee = employer = 0
     payables = []
     rates = {}
@@ -27,8 +32,25 @@ def payroll_entries(c, accounts, data, info, cash, gross, tds):
             )
         if not (worker or company):
             continue
-        deduction = rounded(base * worker, 10000)
-        expense = rounded(base * company, 10000)
+        policy = max(
+            (
+                rule
+                for rule in reversed(policies)
+                if rule["fund"] == fund and rule["effective"] <= str(data["day"])
+            ),
+            key=lambda r: r["effective"],
+            default=None,
+        )
+        basis = base
+        if policy and policy["mode"] == "Fixed":
+            require(
+                (worker, company) == (policy["employee"], policy["employer"]),
+                f"Use the approved {fund} rates from {policy['effective']}.",
+            )
+            if policy["cap"]:
+                basis = min(base, policy["cap"])
+        deduction = rounded(basis * worker, 10000)
+        expense = rounded(basis * company, 10000)
         require(deduction + expense > 0, "Contribution rounds to zero.")
         code = "PAY" + fund
         ledger, _ = Account.objects.get_or_create(
@@ -42,7 +64,12 @@ def payroll_entries(c, accounts, data, info, cash, gross, tds):
         accounts[code] = ledger
         payables.append((code, -deduction - expense))
         rates[fund] = dict(
-            employee_rate=worker, employer_rate=company, employee=deduction, employer=expense
+            employee_rate=worker,
+            employer_rate=company,
+            employee=deduction,
+            employer=expense,
+            basis=basis,
+            policy=policy,
         )
         employee += deduction
         employer += expense
@@ -73,12 +100,7 @@ def attendance(c, data):
     )
     require(day <= localdate() and (not c.lock or day > c.lock), "Use an open day through today.")
     require(
-        not c.document_set.filter(
-            kind="payroll",
-            data__employee=employee.pk,
-            data__period=str(day)[:7],
-            reversal__isnull=True,
-        ).exists(),
+        not paid_month(c, employee, day, day),
         "Salary already posted for this period.",
     )
     Attendance.objects.update_or_create(
@@ -90,8 +112,8 @@ def attendance(c, data):
 def earnings(c, employee, period, data, info):
     from django.db.models import Count, Q, Sum
 
-    year, month = map(int, period.split("-"))
-    rows = c.attendance_set.filter(employee=employee, day__year=year, day__month=month)
+    start, end = salary_window(period, data.get("calendar", "AD"))
+    rows = c.attendance_set.filter(employee=employee, day__range=(start, end))
     totals = rows.aggregate(
         minutes=Sum("overtime"),
         unpaid=Count("pk", filter=Q(status__in=["Unpaid leave", "Absent"])),
@@ -119,3 +141,49 @@ def earnings(c, employee, period, data, info):
         )
     )
     return gross
+
+
+def salary_window(period, calendar):
+    import re
+    from datetime import timedelta
+
+    import nepali_datetime as bs
+
+    from .engine import read_day
+
+    require(
+        calendar in ("AD", "BS") and re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", period),
+        "Enter a salary month in YYYY-MM.",
+    )
+    y, m = map(int, period.split("-"))
+    try:
+        if calendar == "BS":
+            start = bs.date(y, m, 1).to_datetime_date()
+            following = bs.date(y + int(m == 12), m % 12 + 1, 1).to_datetime_date()
+        else:
+            start = read_day(period + "-01")
+            following = read_day(f"{y + int(m == 12):04}-{m % 12 + 1:02}-01")
+        return start, following - timedelta(days=1)
+    except (ValueError, TypeError, IndexError, OverflowError, AssertionError):
+        raise ValueError("Unsupported salary month.")
+
+
+def paid_month(c, employee, start, end):
+    # Prior AD vouchers have no calendar metadata. Both calendars must be checked at a transition.
+    import nepali_datetime as bs
+    from django.db.models import Q
+
+    dates = (start, start + (end - start) // 2, end)
+    months = {str(d)[:7] for d in dates}
+    bs_months = {str(bs.date.from_datetime_date(d))[:7] for d in dates}
+    return (
+        c.document_set.filter(kind="payroll", data__employee=employee.pk, reversal__isnull=True)
+        .filter(
+            (
+                Q(data__period__in=sorted(months))
+                & (Q(data__calendar="AD") | Q(data__calendar__isnull=True))
+            )
+            | Q(data__calendar="BS", data__period__in=sorted(bs_months))
+        )
+        .exists()
+    )

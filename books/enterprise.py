@@ -1,5 +1,7 @@
 """Optional policies. Every mutation runs with the company row locked."""
 
+import hashlib
+import json
 import re
 from datetime import timedelta
 
@@ -12,6 +14,7 @@ from .engine import amount, fetch, field, read_day, require, rounded
 from .models import (
     Account,
     Approval,
+    BranchWorksheet,
     Company,
     Employee,
     Entry,
@@ -22,6 +25,7 @@ from .models import (
 )
 
 actions = {
+    "fund_policy",
     "eligibility",
     "series",
     "tax_policy",
@@ -310,13 +314,72 @@ def enterprise(c, member, data):
         target = c.membership_set.get(
             user__username=field(data, "username", 100), role="Accountant"
         )
+        controls = {
+            "journal_review",
+            "journal",
+            "funds",
+            "clear",
+            "reversal",
+            "payment",
+            "tax_payment",
+            "statement",
+            "voucher_review",
+            "period_decision",
+            "confirm_balance",
+            "open_shift",
+        }
+        denied = data.get("denied", target.access.get("denied", []))
+        require(
+            isinstance(denied, list) and all(isinstance(k, str) and k in controls for k in denied),
+            "Invalid permissions.",
+        )
         target.access = dict(
+            denied=sorted(set(denied)),
             department=field(data, "department", 80, False),
             requests_only=data.get("requests_only") == "yes",
         )
         target.save(update_fields=["access"])
-        return "Changed posting rights for " + target.user.username, {}
+        return "Changed posting rights for " + target.user.username + " · Restricted " + (
+            ", ".join(target.access["denied"]) or "none"
+        ), {}
     prefs = c.preferences
+    if a == "fund_policy":
+        fund = field(data, "fund", 3)
+        day = read_day(data.get("effective"))
+        require(
+            fund in ("SSF", "PF", "CIT") and (not c.lock or day > c.lock),
+            "Choose a fund and an open effective date.",
+        )
+        require(
+            not c.document_set.filter(kind="payroll", day__gte=day, reversal__isnull=True).exists(),
+            "Use a date after posted salaries.",
+        )
+        manual = field(data, "mode", 12)
+        require(manual in ("Manual", "Fixed"), "Choose a rate policy.")
+        employee = amount(data.get("worker"))
+        employer = amount(data.get("business"))
+        cap = amount(data.get("cap"))
+        if manual == "Fixed":
+            require(
+                max(employee, employer) <= 10000 and (employee or employer),
+                "Enter at least one nonzero rate up to 100%.",
+            )
+        else:
+            require(not (employee or employer or cap), "Clear the rates and cap for manual entry.")
+        rules = prefs.setdefault("fund_policies", [])
+        rules.append(
+            dict(
+                fund=fund,
+                effective=str(day),
+                mode=manual,
+                employee=employee,
+                employer=employer,
+                cap=cap,
+                reference=field(data, "reference", 100),
+            )
+        )
+        c.save(update_fields=["preferences"])
+        return f"Updated {fund} contribution policy #{len(rules)} from {day}", {}
     if a == "eligibility":
         staff = fetch(Employee, c, data.get("employee"))
         funds = {}
@@ -350,7 +413,10 @@ def combined(user, data):
         "Check branches and dates.",
     )
     names = dict(
-        book_memberships(user).filter(company_id__in=ids).values_list("company_id", "company__name")
+        book_memberships(user)
+        .filter(company_id__in=ids)
+        .order_by("company_id")
+        .values_list("company_id", "company__name")
     )
     require(len(names) == len(ids), "Duplicate or unavailable branch.")
     before = start - (end - start) - timedelta(days=1)
@@ -395,9 +461,60 @@ def combined(user, data):
             row["current"] += n
             row["eliminated"] = row.get("eliminated", 0) + n
         eliminations.append(dict(debit=dr, credit=cr, amount=value, memo=note))
-    return dict(
+    report = dict(
         eliminations=eliminations,
         rows=sorted(cols.values(), key=lambda row: row["code"]),
         branches=list(names.values()),
-        previous=before,
+        previous=str(before),
     )
+    digest = json.dumps([sorted(ids), str(start), str(end), report], sort_keys=True)
+    report["token"] = hashlib.sha256(digest.encode()).hexdigest()
+    return report
+
+
+def retain_worksheet(m, data):
+    from .periods import fingerprint
+
+    report = combined(m.user, data)
+    require(m.company_id in data["branches"], "Include this company when saving a worksheet.")
+    require(data.get("token") == report["token"], "The comparison changed. Run it again.")
+    obj = BranchWorksheet.objects.create(
+        company=m.company,
+        author=m.user,
+        title=field(data, "title", 100),
+        start=read_day(data["start"]),
+        end=read_day(data["end"]),
+        branches=sorted(data["branches"]),
+        eliminations=field(data, "eliminations", 6000, False),
+        report=report,
+    )
+    return f"Saved branch comparison #{obj.pk}", dict(
+        branch_sheet=obj.pk, evidence_hash=fingerprint(obj)
+    )
+
+
+def worksheets(user, data):
+    ids = set(book_memberships(user).values_list("company_id", flat=True))
+    cid = int(data["cid"])
+    require(cid in ids, "No access to this company.")
+    sheets = BranchWorksheet.objects.filter(company_id=cid, author=user).order_by("-pk")
+    if data.get("id"):
+        sheet = sheets.filter(pk=int(data["id"])).first()
+        require(sheet and ids.issuperset(sheet.branches), "Worksheet unavailable.")
+        return dict(
+            start=sheet.start,
+            end=sheet.end,
+            branches=sheet.branches,
+            eliminations=sheet.eliminations,
+            report=sheet.report,
+            title=sheet.title,
+        )
+    rows = []
+    for item in sheets.values("id", "title", "start", "end", "created", "branches").iterator(
+        chunk_size=50
+    ):
+        if ids.issuperset(item.pop("branches")):
+            rows.append(item)
+            if len(rows) >= 50:
+                break
+    return dict(rows=rows)
