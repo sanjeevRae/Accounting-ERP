@@ -28,7 +28,8 @@ class Membership(models.Model):
 
 def book_memberships(user):
     return user.membership_set.filter(
-        Q(access__requests_only__isnull=True) | Q(access__requests_only=False)
+        Q(access__requests_only__isnull=True) | Q(access__requests_only=False),
+        role__in=("Owner", "Accountant", "Viewer", "Auditor"),
     )
 
 
@@ -485,3 +486,40 @@ class ImportRun(Owned):
     reviewer = models.ForeignKey(Membership, on_delete=models.SET_NULL, null=True, related_name="+")
     approved = models.DateTimeField(null=True)
     error = models.CharField(max_length=450, blank=True)
+
+
+class VoucherReview(models.Model):
+    document = models.OneToOneField(Document, on_delete=models.PROTECT, related_name="review")
+    status = models.CharField(max_length=12)
+    revision = models.PositiveIntegerField(default=0)
+    last_file = models.PositiveBigIntegerField(default=0)
+    reversal = models.PositiveBigIntegerField(default=0)
+
+
+class ReviewNote(models.Model):
+    review = models.ForeignKey(VoucherReview, on_delete=models.PROTECT, related_name="notes")
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    role = models.CharField(max_length=20)
+    created = models.DateTimeField(auto_now_add=True)
+    decision = models.CharField(max_length=12)
+    note = models.CharField(max_length=1000)
+    revision = models.PositiveIntegerField()
+    last_file = models.PositiveBigIntegerField()
+    reversal = models.PositiveBigIntegerField()
+
+    class Meta:
+        unique_together = ("review", "revision")
+
+
+class JournalTemplate(Owned):
+    name = models.CharField(max_length=80)
+    source = models.ForeignKey(Document, on_delete=models.PROTECT)
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "name"], condition=Q(active=True), name="active_template_name"
+            )
+        ]

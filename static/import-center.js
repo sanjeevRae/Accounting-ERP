@@ -9,7 +9,7 @@ function comparisonTable(headers, rows) {
       rows.map(([code, ...ns]) => [
         "",
         esc(code + " · " + (name.get(code) || "")),
-        ...ns.map((n) => (n === null ? "—" : money(n))),
+        ...ns.map((n) => (n === null ? "N/A" : money(n))),
       ]),
     )
   );

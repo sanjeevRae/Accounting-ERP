@@ -2,6 +2,8 @@
 
 Khata is a Nepal-focused accounting and operations pilot. It uses Django 5.2, SQLite for local development and PostgreSQL for the VPS deployment. Start with the [delivery checklist](docs/roadmap.md), [VPS runbook](docs/vps.md) and [release audit](docs/release.md). Use sample data until the go-live checks are complete.
 
+Open **Review desk** to check vouchers and export Excel workpapers. Use **Settings → Manage access** for Auditor and Cashier roles. See the [role guide](docs/review-desk.md).
+
 Open **Billing** for POS, credit invoices, price lists, cheque processing, expiry and reorder reports. See the [billing, inventory, payroll and finance guide](docs/trading.md) and [historical import instructions](docs/migration.md#historical-vouchers).
 
 Open **Control desk** for FIFO and packs, reservations, production jobs, purchasing requests, employee advances, leave, portal logins, branch comparisons and access controls. Read the [operator guide](docs/control-desk.md) before enabling unattended schedules, tax rules or staff access.
@@ -48,7 +50,7 @@ Use the [Finance desk guide](docs/finance.md) for opening balances, credit contr
 4. On a credit invoice, select **Record receipt**. Enter full or partial amounts across open invoices. Allocations are gross amounts. Any TDS entered reduces the cash transfer. Clear bank lines manually using the statement date in **Banking**.
 5. Use **Reports** to check balances, earnings, cash movements, aging and VAT/TDS movements. The dashboard compares whole calendar-month windows including the current partial month. Receivables is the ending balance. Reports default to the current Nepali fiscal year. Dates are entered in AD and vouchers also show BS.
 6. In **Payroll & assets**, register employees, pay salaries, record assets, post monthly depreciation and set expense budgets. For duplicate month protection, use the employee's **Pay salary** action. Standalone salary vouchers are general disbursements.
-7. In **Settings**, grant access by existing username, set the default VAT percentage, or close a reconciled period. A lock is permanent in this edition. Owners administer the company. Accountants post, reverse, and clear entries. Viewers see accounting amounts including salary expenses and can export reports. Employee records, identifying payroll notes and payslip attachments are restricted to owners. Company switching is in the sidebar.
+7. In **Settings**, grant access by existing username, set the default VAT percentage, or close a reconciled period. A lock is permanent in this edition. Owners administer the company. Accountants post, reverse, and clear entries. Auditors review vouchers. Cashiers handle walk-in sales. Viewers see accounting amounts including salary expenses and can export reports. Employee records, identifying payroll notes and payslip attachments are restricted to owners. Company switching is in the sidebar.
 
 ## Bookkeeping conventions
 

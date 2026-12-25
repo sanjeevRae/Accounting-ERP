@@ -18,6 +18,46 @@ def round_ratio(numerator, denominator):
     return int((Decimal(numerator) / denominator).to_integral_value(rounding=ROUND_HALF_UP))
 
 
+def verify_reviews(company):
+    from books.models import VoucherReview
+
+    records = (
+        VoucherReview.objects.filter(document__company=company)
+        .select_related("document__journalrequest")
+        .prefetch_related("notes")
+    )
+    for review in records.iterator(chunk_size=250):
+        doc = review.document
+        where = f"company {company.pk}, review {doc.number}"
+        notes = sorted(review.notes.all(), key=lambda n: n.revision)
+        check(len(notes) == review.revision > 0, where)
+        status = "Pending"
+        for i, n in enumerate(notes, 1):
+            check(n.revision == i and n.role in ("Owner", "Accountant", "Auditor"), where)
+            if n.decision == "Verify":
+                check(n.role in ("Owner", "Auditor") and n.author_id != doc.author_id, where)
+                check(
+                    not hasattr(doc, "journalrequest")
+                    or doc.journalrequest.author_id != n.author_id,
+                    where,
+                )
+                status = "Verified"
+            else:
+                check(bool(n.note), where)
+                if n.decision == "Reply":
+                    check(status in ("Flagged", "Replied"), where)
+                    status = "Replied"
+                else:
+                    check(n.decision == "Flag", where)
+                    status = "Flagged"
+        check(
+            status == review.status
+            and review.last_file == notes[-1].last_file
+            and review.reversal == notes[-1].reversal,
+            where,
+        )
+
+
 def verify_bank(company, docs):
     where = f"company {company.pk}, bank matching"
     groups = {}
@@ -147,6 +187,8 @@ class Command(BaseCommand):
             principal = Counter()
             installments = Counter()
             verify_bank(c, docs)
+            verify_reviews(c)
+            drawers = Counter()
             gl = Counter()
             expected = Counter()
             outstanding = Counter()
@@ -183,6 +225,13 @@ class Command(BaseCommand):
                     if m.product.tracking == "serial":
                         check(serials[m.lot_id] in (0, 1000), at)
                 if d.data.get("tenders"):
+                    tenders = d.data["tenders"]
+                    check(
+                        sum(t["amount"] for t in tenders) == d.total
+                        and all(t["amount"] > 0 for t in tenders)
+                        and len({t["account"] for t in tenders}) == len(tenders),
+                        at,
+                    )
                     check(
                         [
                             (e.account.code, e.amount)
@@ -194,6 +243,10 @@ class Command(BaseCommand):
                     )
                 if d.pk in reversed_ids:
                     continue
+                if d.data.get("shift"):
+                    drawers[d.data["shift"]] += sum(
+                        e.amount for e in entries if e.account.book == "cash"
+                    )
                 if d.kind in ("goods_in", "goods_out"):
                     notes[d.pk] = d
                     expected["GRNI" if d.kind == "goods_in" else "SHIPPED"] += (
@@ -413,4 +466,12 @@ class Command(BaseCommand):
                 "1510",
             ):
                 check(gl[code] == expected[code], f"company {c.pk}, account {code}")
+            for shift in c.shift_set.all():
+                cash = shift.opening + drawers.pop(shift.pk, 0)
+                if shift.ended:
+                    check(
+                        shift.expected == cash and shift.counted is not None,
+                        f"company {c.pk}, register {shift.pk}",
+                    )
+            check(not drawers, f"company {c.pk}, missing register")
             self.stdout.write(f"Company {c.pk}: {len(docs)} documents reconciled.")

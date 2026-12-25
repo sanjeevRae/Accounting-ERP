@@ -1677,6 +1677,364 @@ class PostingTests(TestCase):
         self.assertEqual(self.balance("1010"), -1188000)
         self.assertEqual(self.balance("2200"), -12000)
 
+    def test_desk_independence_history_and_changes(self):
+        from .review import desk
+
+        auditor = User.objects.create_user("audit-team")
+        self.do("member", username=auditor.username, role="Auditor")
+        m = self.c.membership_set.get(user=auditor)
+        bill = self.buy()
+
+        def read():
+            return desk(m, dict(id=bill.pk))
+
+        def action(decision, **fields):
+            return dict(
+                id=bill.pk,
+                action="voucher_review",
+                decision=decision,
+                key=str(uuid4()),
+                version=read()["version"],
+                **fields,
+            )
+
+        def queue(mode):
+            return desk(m, dict(start=self.day, end=self.day, mode=mode, search="Supplier"))["rows"]
+
+        self.assertEqual(queue("Missing files")[0]["id"], bill.pk)
+        with self.assertRaisesRegex(ValueError, "Independent"):
+            execute(self.user, self.c.pk, action("Verify"))
+        with self.assertRaisesRegex(ValueError, "Check note"):
+            execute(auditor, self.c.pk, action("Flag"))
+        old = action("Verify")
+        flag = action("Flag", note="Receipt missing")
+        for _ in range(2):
+            execute(auditor, self.c.pk, flag)
+        self.assertEqual(len(read()["notes"]), 1)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            execute(auditor, self.c.pk, old)
+        execute(self.user, self.c.pk, action("Reply", note="Requested"))
+        self.assertEqual(queue("Open")[0]["state"], "Replied")
+        execute(auditor, self.c.pk, action("Verify"))
+        self.assertEqual(len(queue("Verified")), 1)
+        self.do("evidence", id=bill.pk, filename="tax.pdf", content="JVBERi0xLjQ=")
+        self.assertFalse(queue("Missing files"))
+        self.assertEqual(read()["state"], "Changed")
+        execute(auditor, self.c.pk, action("Verify"))
+        self.reverse(bill)
+        self.assertEqual(queue("Open")[0]["state"], "Changed")
+        self.assertEqual(len(read()["notes"]), 4)
+        self.reconcile()
+
+    def test_counter_access_and_prices(self):
+        clerk = User.objects.create_user("clerk")
+        self.do("member", username=clerk.username, role="Cashier")
+        self.do("payroll", amount=200, memo="Restricted staff")
+        doc = self.buy()
+        self.do("evidence", id=doc.pk, filename="cost.pdf", content="JVBERi0xLjQ=")
+        self.do(
+            "pos",
+            cash="1000",
+            lines=[dict(product=self.item, qty=1, price=100)],
+            memo="Another sale",
+        )
+        self.client.force_login(clerk)
+
+        def api(action, **kw):
+            return self.client.post(
+                "/api/", dict(cid=self.c.id, action=action, **kw), content_type="application/json"
+            )
+
+        def post(action, **kw):
+            return execute(
+                clerk, self.c.id, dict(action=action, key=str(uuid4()), day=self.day, **kw)
+            )
+
+        s = api("state").json()
+        self.assertEqual(s["docs"], [])
+        self.assertEqual(set(s["draftKinds"]), {"pos", "open_shift", "close_shift"})
+        self.assertEqual(s["parties"], [])
+        for k in ("events", "staff", "orders", "statements", "files", "budgets", "loans"):
+            self.assertNotIn(k, s)
+        for action in (
+            "audit",
+            "account_book",
+            "review_desk",
+            "history",
+            "loan_schedule",
+            "import_queue",
+            "closing_preview",
+        ):
+            self.assertEqual(api(action, scope=s["scope"], after=0).status_code, 400)
+        self.assertFalse(api("portfolio", start=self.day, end=self.day).json()["rows"])
+        for path in ("vouchers", "workpapers"):
+            self.assertEqual(
+                self.client.get(
+                    f"/api/v1/companies/{self.c.pk}/{path}/", dict(start=self.day, end=self.day)
+                ).status_code,
+                404,
+            )
+        self.assertEqual(
+            self.client.get(f"/evidence/{self.c.evidence_set.get().pk}/").status_code, 404
+        )
+        for action in (
+            "journal",
+            "evidence",
+            "reversal",
+            "member",
+            "sale",
+            "credit",
+            "voucher_review",
+        ):
+            with self.assertRaisesRegex(ValueError, "Read-only"):
+                post(action)
+        row = dict(product=self.item, qty=1, price=100)
+        with self.assertRaisesRegex(ValueError, "register"):
+            post("pos", lines=[row])
+        post("open_shift", opening=20)
+        shift = self.c.shift_set.get()
+        for changes in [
+            dict(party=self.customer),
+            dict(round_step=500),
+            dict(bill_discount=20),
+            dict(currency="USD"),
+            dict(pricing="inclusive"),
+            dict(lines=[dict(row, discount=10)]),
+            dict(lines=[dict(row, price=90)]),
+        ]:
+            with self.assertRaises(ValueError):
+                post("pos", counter_shift=shift.pk, **{"lines": [row], **changes})
+        receipt = post("pos", cash="1000", lines=[row], counter_shift=shift.pk)
+        result = api("state", scope=s["scope"])
+        self.assertNotContains(result, "Restricted staff")
+        self.assertNotContains(result, "Another sale")
+        state = result.json()
+        self.assertEqual(state["shifts"][0]["expected"], 13300)
+        self.assertEqual(len(state["docs"]), 1)
+        self.assertEqual(state["docs"][0]["id"], receipt["doc"])
+        self.assertEqual(state["docs"][0]["moves"], [])
+        self.assertEqual(state["docs"][0]["entries"], [])
+        post("close_shift", counted="133", expected_shift=shift.id, expected_drawer=133)
+        with self.assertRaisesRegex(ValueError, "register"):
+            post("pos", cash="1000", lines=[row], counter_shift=shift.pk)
+        self.reconcile()
+
+    def test_desk_reconcile_detects_missing_history(self):
+        from django.core.management.base import CommandError
+
+        from .review import desk
+
+        d = self.buy()
+        m = self.c.membership_set.get(user=self.user)
+        self.do(
+            "voucher_review",
+            id=d.pk,
+            version=desk(m, dict(id=d.pk))["version"],
+            decision="Flag",
+            note="VAT",
+        )
+        self.reconcile()
+        d.review.notes.all().delete()
+        with self.assertRaisesRegex(CommandError, "review"):
+            self.reconcile()
+
+    def test_desk_period_guard(self):
+        from .review import desk
+
+        reviewer = User.objects.create_user("audit-team")
+        self.do("member", username=reviewer.username, role="Auditor")
+        m = self.c.membership_set.get(user=reviewer)
+        doc = self.buy()
+        self.do("journal_policy", review="no", resolve_before_close="yes")
+        self.do(
+            "voucher_review",
+            id=doc.pk,
+            version=desk(m, dict(id=doc.pk))["version"],
+            note="Check tax",
+            decision="Flag",
+        )
+
+        def verify():
+            execute(
+                reviewer,
+                self.c.pk,
+                dict(
+                    action="voucher_review",
+                    key=str(uuid4()),
+                    id=doc.pk,
+                    version=desk(m, dict(id=doc.pk))["version"],
+                    decision="Verify",
+                ),
+            )
+
+        with self.assertRaisesRegex(ValueError, "Resolve"):
+            self.do("lock")
+        verify()
+        self.do("evidence", id=doc.pk, filename="changed.pdf", content="JVBERi0xLjQ=")
+        with self.assertRaisesRegex(ValueError, "Resolve"):
+            self.do("lock")
+        verify()
+        self.do("lock")
+        self.reconcile()
+
+    def test_desk_access_and_payroll(self):
+        from .checkpoint import scope
+        from .review import desk
+
+        auditor = User.objects.create_user("audit-team")
+        self.do("member", username=auditor.username, role="Auditor")
+        m = self.c.membership_set.get(user=auditor)
+        other = create_company(self.user, dict(name="Other"))
+        bill = self.buy()
+        salary = self.do("payroll", amount=80, memo="Sensitive")
+        rev = self.reverse(salary)
+        self.client.force_login(auditor)
+
+        def read(cid, **kw):
+            return self.client.post(
+                "/api/",
+                dict(action="review_desk", cid=cid, scope=scope(m), **kw),
+                content_type="application/json",
+            )
+
+        self.assertEqual(read(other.pk, id=bill.pk).status_code, 400)
+        for doc in [salary, rev]:
+            self.assertEqual(read(self.c.pk, id=doc.pk).status_code, 400)
+        self.assertEqual(read(self.c.pk, id=bill.pk).status_code, 200)
+        for action in [
+            "member",
+            "receipt",
+            "evidence",
+            "journal",
+            "journal_review",
+            "save_template",
+            "reversal",
+            "lock",
+            "archive_template",
+        ]:
+            with self.assertRaisesRegex(ValueError, "Read-only"):
+                execute(auditor, self.c.pk, dict(action=action, key=str(uuid4())))
+        period = dict(start=self.day, end=self.day)
+        url = "/api/v1/companies/%s/workpapers/"
+        self.assertEqual(self.client.get(url % other.pk, period).status_code, 404)
+        self.do("member", username=auditor.username, role="Viewer")
+        m.refresh_from_db()
+        self.assertEqual(read(self.c.pk, id=bill.pk).status_code, 400)
+        self.assertEqual(self.client.get(url % self.c.pk, period).status_code, 404)
+        m.role = "Accountant"
+        m.access = {"requests_only": True}
+        m.save()
+        with self.assertRaisesRegex(ValueError, "denied"):
+            desk(m, period)
+        self.assertEqual(self.client.get(url % self.c.pk, period).status_code, 404)
+
+    def test_desk_workbook_totals_and_safe_cells(self):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from .review import desk
+
+        auditor = User.objects.create_user("audit-team")
+        self.do("member", username=auditor.username, role="Auditor")
+        m = self.c.membership_set.get(user=auditor)
+        yesterday = str(localdate() - timedelta(days=1))
+        self.do(
+            "journal",
+            day=yesterday,
+            memo="Opening",
+            lines=[dict(account="1000", debit=150), dict(account="3000", credit=150)],
+        )
+        d = self.do(
+            "journal",
+            memo="Pay",
+            lines=[dict(account="1010", debit="11.25"), dict(account="1000", credit="11.25")],
+        )
+        self.do(
+            "voucher_review",
+            id=d.pk,
+            decision="Flag",
+            note="=1+1",
+            version=desk(m, dict(id=d.pk))["version"],
+        )
+        self.assertEqual(
+            desk(m, dict(start=self.day, end=self.day, mode="Uncleared"))["rows"][0]["id"], d.pk
+        )
+        pay = self.do("payroll", amount=10, memo="Sensitive", cash="1010")
+        self.do("evidence", id=pay.pk, filename="Sensitive.pdf", content="JVBERi0xLjQ=")
+        self.client.force_login(auditor)
+        url = f"/api/v1/companies/{self.c.pk}/workpapers/"
+        self.assertEqual(self.client.get(url, dict(start=self.day, end=yesterday)).status_code, 400)
+        response = self.client.get(url, dict(start=self.day, end=self.day))
+        wb = load_workbook(BytesIO(b"".join(response.streaming_content)))
+        self.assertEqual(dict(list(wb["Scope"].values))["Balanced"], "Yes")
+        self.assertEqual(list(wb["Trial balance"].values)[1][2:], (150, 0, 0, 11.25, 138.75, 0))
+        self.assertEqual(len(list(wb["Entries"].values)), 5)
+        self.assertEqual(wb["Review history"]["G2"].data_type, "s")
+        self.assertEqual(wb["Review history"]["G2"].value, "=1+1")
+        for sheet in wb:
+            self.assertNotIn("Sensitive", str(list(sheet.values)))
+        wb.close()
+
+    def test_desk_templates_and_reviewed_journal(self):
+        from .review import desk
+
+        lines = [dict(account="1010", debit=20), dict(account="3000", credit=20)]
+        d = self.do("journal", memo="Capital", lines=lines)
+        t = self.do("save_template", id=d.pk, name="Capital")["template"]
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.do("save_template", id=d.pk, name="capital")
+        self.assertEqual(self.c.document_set.count(), 1)
+        other = User.objects.create_user("checker")
+        self.do("member", username=other.username, role="Accountant")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            execute(other, self.c.pk, dict(action="archive_template", id=t, key=str(uuid4())))
+        self.do("archive_template", id=t)
+        self.do("journal_policy", review="yes")
+        pending = self.do("journal", memo="Capital", lines=lines)["pending"]
+        doc = execute(
+            other,
+            self.c.pk,
+            dict(action="journal_review", decision="Approved", id=pending, key=str(uuid4())),
+        )["doc"]
+        owner = self.c.membership_set.get(user=self.user)
+        self.assertNotIn("Verify", desk(owner, dict(id=doc))["choices"])
+        self.reconcile()
+
+    def test_desk_multi_tender_and_register_recount(self):
+        self.do("account", code="1022", kind="Asset", name="Wallet", book="bank")
+        self.do("open_shift", opening=25)
+        data = dict(
+            cash="1000",
+            split_account="1010",
+            split_amount=10,
+            payment_ref="TRX1",
+            lines=[dict(product=self.service, qty=1, price=50)],
+        )
+        for code, value in [
+            ("1000", 1),
+            ("1010", 5),
+            ("3000", 2),
+            ("1022", 0),
+            ("1022", 40),
+            ("1022", -1),
+            ("1022", "1.001"),
+        ]:
+            with self.assertRaises(ValueError):
+                self.do("pos", **data, extra_tenders=[dict(account=code, amount=value)])
+        d = self.do("pos", **data, extra_tenders=[dict(account="1022", amount="20.25")])
+        self.assertEqual([v["amount"] for v in d.data["tenders"]], [1975, 1000, 2025])
+        self.assertEqual(self.balance("1022"), 2025)
+        shift = self.c.shift_set.get()
+        with self.assertRaisesRegex(ValueError, "Cash changed"):
+            self.do("close_shift", counted="44.75", expected_shift=shift.id, expected_drawer=25)
+        with self.assertRaisesRegex(ValueError, "Register changed"):
+            self.do("close_shift", counted="44.75", expected_shift=shift.id + 1)
+        self.do("close_shift", counted="44.75", expected_shift=shift.id, expected_drawer="44.75")
+        shift.refresh_from_db()
+        self.assertEqual(shift.expected, 4475)
+        self.reconcile()
+
     def setUp(self):
         self.user = User.objects.create_user("test-owner")
         self.c = create_company(self.user, {"name": "Test", "vat": 13})

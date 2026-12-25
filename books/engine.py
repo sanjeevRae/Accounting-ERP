@@ -335,6 +335,7 @@ def post(
     closing=None,
     schedule=None,
     approved=False,
+    counter=False,
     valuation=None,
     delivery=False,
     note=None,
@@ -374,6 +375,20 @@ def post(
         require(order or not c.require_po, "An approved purchase order is required.")
     if kind == "pos":
         shift = Shift.objects.filter(company=c, cashier=user, ended=None).first()
+        if counter:
+            require(
+                shift and str(shift.pk) == str(data.get("counter_shift")),
+                "Open the current register and review the sale.",
+            )
+            require(
+                not any(data.get(k) for k in ("party", "reservation", "project", "source"))
+                and data.get("currency", "NPR") == "NPR"
+                and data.get("pricing", "exclusive") == "exclusive"
+                and not amount(data.get("bill_discount"))
+                and not amount(data.get("round_step")),
+                "Use standard walk-in prices.",
+            )
+            info["counter"] = True
         if "queued_shift" in data:
             require(
                 (shift.pk if shift else 0) == data["queued_shift"],
@@ -543,6 +558,12 @@ def post(
             q = amount(row.get("qty"), 1000)
             price = amount(row.get("price"))
             require(q > 0 and price > 0, "Check the quantity and unit price.")
+            if counter:
+                pack = field(row, "pack", 20, False)
+                require(
+                    price == p.price * p.units.get(pack, 1) and not amount(row.get("discount")),
+                    "Use current retail prices. Reload the bill.",
+                )
             gross = rounded(q * price, 1000)
             prior = 0
             if order:
@@ -1058,7 +1079,14 @@ def execute(user, cid, data):
     action = field(data, "action", 24)
     if member.access.get("requests_only"):
         require(action == "request_goods", "Your access is limited to purchase requests.")
-    require(role in ("Owner", "Accountant"), "Read-only account.")
+    from .checkpoint import COUNTER_ACTIONS
+
+    require(
+        role in ("Owner", "Accountant")
+        or (role == "Auditor" and action == "voucher_review")
+        or (role == "Cashier" and action in COUNTER_ACTIONS),
+        "Read-only account.",
+    )
     key = UUID(field(data, "key", 36))
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     prior = Event.objects.filter(company=c, key=key).first()
@@ -1096,7 +1124,20 @@ def execute(user, cid, data):
         require(role == "Owner", "Only the owner can change these settings.")
     from .enterprise import actions, enterprise
 
-    if action in ("valuation", "interest_run", "interest_policy"):
+    if role == "Cashier" and action == "close_shift":
+        require(
+            data.get("expected_shift") and data.get("expected_drawer") is not None,
+            "Review the register count.",
+        )
+    if action == "voucher_review":
+        from .review import record
+
+        message, result = record(member, data)
+    elif action in ("save_template", "archive_template"):
+        from .review import template
+
+        message, result = template(member, data)
+    elif action in ("valuation", "interest_run", "interest_policy"):
         from .valuation import process
 
         message, result = process(c, user, data)
@@ -1192,12 +1233,22 @@ def execute(user, cid, data):
         member = User.objects.filter(username=name).first()
         require(member and member != user, "Enter another registered username.")
         role = data.get("role")
-        require(role in ("Accountant", "Viewer", "Remove"), "Invalid access level.")
+        require(
+            role in ("Accountant", "Auditor", "Cashier", "Viewer", "Remove"),
+            "Invalid access level.",
+        )
         if role == "Remove":
             Membership.objects.filter(user=member, company=c).delete()
         else:
             require(not member.portal_set.exists(), "Portal logins cannot access company books.")
-            Membership.objects.update_or_create(user=member, company=c, defaults={"role": role})
+            Membership.objects.update_or_create(
+                user=member,
+                company=c,
+                defaults={
+                    "role": role,
+                    **({"access": {}} if role in ("Auditor", "Cashier", "Viewer") else {}),
+                },
+            )
         message = f"{name} access → {role}"
     elif action == "budget":
         current = bs.date.from_datetime_date(localdate())
@@ -1299,7 +1350,7 @@ def execute(user, cid, data):
         e.save(update_fields=["cleared"])
         message = f"{e.document.number} bank clearance → {e.cleared or 'open'}"
     else:
-        doc = post(c, user, action, data)
+        doc = post(c, user, action, data, counter=role == "Cashier")
         if doc.kind == "reversal":
             require(
                 role == "Owner"

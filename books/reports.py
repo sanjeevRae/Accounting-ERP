@@ -44,6 +44,15 @@ def portfolio(user, data):
 
 
 def snapshot(c, day):
+    if c.preferences.get("resolve_before_close"):
+        from .review import OPEN_STATES, reviewed
+
+        require(
+            not reviewed(c)
+            .filter(day__lte=day, review__isnull=False, state__in=OPEN_STATES)
+            .exists(),
+            "Resolve open voucher issues in Review desk before closing.",
+        )
     require(
         not c.journalrequest_set.filter(day__lte=day, status="Pending").exists(),
         "Review pending journals before closing.",

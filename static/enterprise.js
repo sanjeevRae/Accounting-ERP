@@ -457,7 +457,7 @@ function portalView() {
               esc(kinds[d.kind]),
               money(d.total),
               money(d.tax),
-              d.due || "—",
+              d.due || "N/A",
             ]),
           ) +
           "</article>",
@@ -530,7 +530,7 @@ function controlsView() {
           esc(Object.keys(p.units).join(", ")),
           money(p.minimum),
           money(p.mrp),
-          p.buy ? p.buy + " + " + p.free : "—",
+          p.buy ? p.buy + " + " + p.free : "N/A",
           owner ? ctl("product_policy", p.id) : "",
         ]),
       );
@@ -604,7 +604,7 @@ function controlsView() {
             j.id,
             esc(S.p[j.party_id].name),
             esc(j.kind),
-            esc(j.invoice__number || "—"),
+            esc(j.invoice__number || "N/A"),
             esc(j.state),
           ]),
         );
@@ -702,7 +702,7 @@ function controlsView() {
             esc(m.user__username),
             m.role,
             esc(m.access.department),
-            m.access.requests_only ? "Requests only" : "—",
+            m.access.requests_only ? "Requests only" : "N/A",
           ]),
         );
   } else if (tab === "Staff") {
@@ -857,7 +857,7 @@ function estimates() {
       days,
       money(Math.round((d.balance * days * interest) / 36500)),
       money(sale && days ? Math.round((d.balance * provision) / 100) : 0),
-      delta === null ? "—" : money(delta),
+      delta === null ? "N/A" : money(delta),
     ];
   });
   const totals = new Map();
@@ -950,13 +950,13 @@ async function compareBranches() {
         metric("Net result", money(income - expense)),
         metric(
           "Income growth",
-          prior > 0 ? ((income / prior - 1) * 100).toFixed(2) + "%" : "—",
+          prior > 0 ? ((income / prior - 1) * 100).toFixed(2) + "%" : "N/A",
         ),
         metric(
           "Break-even income · only COGS variable",
           income > cogs
             ? money(Math.round(((expense - cogs) * income) / (income - cogs)))
-            : "—",
+            : "N/A",
         ),
         metric("Closing assets", money(total("Asset", "closing"))),
         metric("Closing liabilities", money(-total("Liability", "closing"))),
@@ -1101,8 +1101,17 @@ function documentTools(d) {
     !d.data.schedule &&
     !d.data.migration &&
     !d.data.source_id
-  )
+  ) {
     out += button("Duplicate journal", "duplicate:" + d.id, "copy");
+    if (!d.reversed)
+      out += button("Save template", "saveTemplate:" + d.id, "bookmark");
+  }
+  if (
+    canReview() &&
+    !["quote", "payroll", "staff_advance"].includes(d.kind) &&
+    !["payroll", "staff_advance"].includes(S.d[d.original]?.kind)
+  )
+    out += button("Review", "reviewDoc:" + d.id, "clipboard-check");
   return out;
 }
 function journalRows(entries) {
@@ -1225,6 +1234,9 @@ function controlAction(key, arg) {
       const d = S.d[arg];
       checkpoints.open("journal");
       modal.querySelector("[name=memo]").value = d.memo;
+      for (const k of ["project", "second_project", "second_percent"])
+        if (d.data[k])
+          modal.querySelector("[name=" + k + "]").value = d.data[k];
       journalRows(
         d.entries.map((e) => [
           S.a[e.account].code,

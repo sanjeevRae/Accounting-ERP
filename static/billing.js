@@ -2,6 +2,7 @@
 function billingView() {
   const tabs = [
     "Invoices",
+    "Day close",
     "Price lists",
     "Batches & serials",
     "Reorder",
@@ -40,6 +41,9 @@ function billingView() {
   let body = "",
     tools = "";
   switch (tab) {
+    case "Day close":
+      body = dayClosing();
+      break;
     case "Invoices":
       if (ownerOnly())
         tools = button("Bill layout", "new:bill_layout", "settings");
@@ -90,8 +94,8 @@ function billingView() {
             esc(l.code),
             esc(w),
             q / 1000,
-            l.manufactured || "—",
-            l.expiry || "—",
+            l.manufactured || "N/A",
+            l.expiry || "N/A",
             !q
               ? badge("Depleted", "blue")
               : l.expiry && l.expiry < S.today
@@ -252,25 +256,31 @@ function billingView() {
         " · F2 POS · F4 Credit invoice · NPR",
       actions,
     ) +
-    '<div class="billStats">' +
-    cards
-      .map(
-        ([label, v]) =>
-          "<article><small>" +
-          label +
-          "</small><strong>" +
-          fmt(v) +
-          "</strong></article>",
-      )
-      .join("") +
-    '</div><article class="sheet"><div class="tools"><div class="tabs">' +
+    (tab === "Day close"
+      ? ""
+      : '<div class="billStats">' +
+        cards
+          .map(
+            ([label, v]) =>
+              "<article><small>" +
+              label +
+              "</small><strong>" +
+              fmt(v) +
+              "</strong></article>",
+          )
+          .join("") +
+        "</div>") +
+    '<article class="sheet"><div class="tools"><div class="tabs">' +
     tabs
       .map((l) => button(l, "tab:" + l, "", l === tab ? "selected" : ""))
       .join("") +
     "</div>" +
     tools +
     button("CSV", "csv", "download", "bare") +
-    '</div><div class="bar"><input id="filter" placeholder="Filter records…" aria-label="Filter records"></div>' +
+    "</div>" +
+    (tab === "Day close"
+      ? ""
+      : '<div class="bar"><input id="filter" placeholder="Filter records…" aria-label="Filter records"></div>') +
     body +
     "</article>"
   );
@@ -441,7 +451,14 @@ document.addEventListener("input", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (page !== "billing" || !S.write || e.repeat) return;
+  if (
+    page !== "billing" ||
+    (!S.write &&
+      !(S.role === "Cashier" && S.shifts.length && S.items.length)) ||
+    e.repeat
+  )
+    return;
+  if (S.role === "Cashier" && e.key === "F4") return;
   if (!modal.open && ["F2", "F4"].includes(e.key)) {
     e.preventDefault();
     checkpoints.open(e.key === "F2" ? "pos" : "sale");
@@ -479,7 +496,7 @@ function billingDetail(d) {
         " included in line discounts.</p>"
       : "") +
     '<div class="internal">' +
-    (["sale", "pos"].includes(d.kind) && !d.reversed
+    (S.role !== "Cashier" && ["sale", "pos"].includes(d.kind) && !d.reversed
       ? "<p>Gross profit before service costs · NPR " + fmt(margin) + "</p>"
       : "") +
     '<div class="actions">' +
@@ -756,6 +773,266 @@ function barcodeLabel(id) {
       "</div><footer>" +
       button("Print", "print", "printer") +
       "</footer>",
+    true,
+  );
+}
+
+function addTender(index) {
+  const box = $("#extraPayments");
+  if (!box) return;
+  if (index === undefined) {
+    const count = S.accounts.filter((a) => a.book).length;
+    if (box.childElementCount >= count - 1)
+      return toast("Use each account once.");
+    index = 0;
+    while ($("#tender" + index)) index++;
+  }
+  box.insertAdjacentHTML(
+    "beforeend",
+    '<div class="extraTender" id="tender' +
+      index +
+      '">' +
+      select(
+        "extraAccount" + index,
+        "Payment account",
+        S.accounts
+          .filter((a) => a.book)
+          .map((a) => [a.code, a.code + " · " + a.name]),
+      ) +
+      input("extraPaid" + index, "Payment (NPR)", "", "number") +
+      button("Remove", "removeTender:" + index, "", "link") +
+      "</div>",
+  );
+  icons();
+}
+function drawerTotals() {
+  const totals = new Map();
+  for (const d of S.docs) {
+    if (!d.data.shift || d.reversed) continue;
+    const value = sum(d.entries, (e) =>
+      S.a[e.account].book === "cash" ? e.amount : 0,
+    );
+    totals.set(d.data.shift, (totals.get(d.data.shift) || 0) + value);
+  }
+  return totals;
+}
+function registerCount() {
+  const active = S.shifts.find(
+    (s) => s.cashier__username === S.username && !s.ended,
+  );
+  if (!active) return "";
+  const expected =
+    active.expected ?? active.opening + (drawerTotals().get(active.id) || 0);
+  return (
+    input("expected_shift", "Register", active.id, "text", "readonly") +
+    input(
+      "expected_drawer",
+      "Expected cash (NPR)",
+      (expected / 100).toFixed(2),
+      "text",
+      "readonly",
+    ) +
+    '<div class="full" id="countDifference" role="status"></div>'
+  );
+}
+let closeDay = "",
+  closeCashier = "";
+function dayClosing() {
+  closeDay ||= S.today;
+  const users = new Set(S.shifts.map((s) => s.cashier__username));
+  const original = (d) => S.d[d.original] || d;
+  const methods = new Map(),
+    sales = [],
+    days = new Map();
+  const dayOf = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Kathmandu",
+  });
+  const cash = drawerTotals();
+  for (const d of S.docs) {
+    const source = original(d);
+    if (!["pos", "credit", "sale"].includes(source.kind) || source.data.opening)
+      continue;
+    users.add(source.author);
+    if (d.day !== closeDay || (closeCashier && source.author !== closeCashier))
+      continue;
+    const sign = (d.original ? -1 : 1) * (source.kind === "credit" ? -1 : 1);
+    const group = days.get(source.kind) || { count: 0, total: 0, tax: 0 };
+    group.count++;
+    group.total += sign * d.total;
+    group.tax += sign * d.tax;
+    days.set(source.kind, group);
+    for (const e of d.entries) {
+      const a = S.a[e.account];
+      if (!a.book) continue;
+      const row = methods.get(a.id) || { name: a.name, inflow: 0, outflow: 0 };
+      if (e.amount > 0) row.inflow += e.amount;
+      else row.outflow -= e.amount;
+      methods.set(a.id, row);
+    }
+    sales.push([
+      "doc:" + d.id,
+      esc(d.number),
+      esc(source.author),
+      esc(kinds[d.kind]),
+      esc(source.data.payment_ref || ""),
+      money(sign * d.tax),
+      money(sign * d.total),
+    ]);
+  }
+  const shifts = S.shifts.filter(
+    (s) =>
+      (!closeCashier || s.cashier__username === closeCashier) &&
+      dayOf.format(new Date(s.started)) <= closeDay &&
+      (!s.ended || dayOf.format(new Date(s.ended)) >= closeDay),
+  );
+  const totals = [...days.values()];
+  return (
+    '<div class="bar reviewFilters">' +
+    input(
+      "closeDay",
+      "Business date",
+      closeDay,
+      "date",
+      'max="' + S.today + '"',
+    ) +
+    select(
+      "closeCashier",
+      "Cashier",
+      [["", "All cashiers"], ...[...users].sort().map((u) => [u, u])],
+      closeCashier,
+      "",
+    ) +
+    "</div>" +
+    table(
+      ["Sales", "Vouchers", "VAT", "With VAT"],
+      [
+        ...[...days].map(([k, v]) => [
+          "",
+          esc(kinds[k]),
+          v.count,
+          money(v.tax),
+          money(v.total),
+        ]),
+        [
+          "",
+          "<b>Net billed</b>",
+          sales.length,
+          money(sum(totals, (v) => v.tax)),
+          money(sum(totals, (v) => v.total)),
+        ],
+      ],
+    ) +
+    table(
+      ["POS and refunds", "Received", "Paid out", "Net"],
+      [...methods.values()].map((v) => [
+        "",
+        esc(v.name),
+        money(v.inflow),
+        money(v.outflow),
+        money(v.inflow - v.outflow),
+      ]),
+    ) +
+    '<div class="bar"><b>Register shifts</b>Full shift amounts</div>' +
+    table(
+      ["Register", "Cashier", "Opening", "Expected", "Counted", "Difference"],
+      shifts.map((s) => {
+        const exp = s.ended ? s.expected : s.opening + (cash.get(s.id) || 0);
+        const difference = s.counted - exp;
+        return [
+          "shift:" + s.id,
+          "#" + s.id,
+          esc(s.cashier__username),
+          money(s.opening),
+          money(exp),
+          s.ended ? money(s.counted) : badge("Open", "blue"),
+          s.ended ? badge(fmt(difference), difference ? "red" : "") : "",
+        ];
+      }),
+    ) +
+    table(["Voucher", "Cashier", "Type", "Reference", "VAT", "With VAT"], sales)
+  );
+}
+document.addEventListener("change", (e) => {
+  if (e.target.name === "closeDay" && e.target.value) closeDay = e.target.value;
+  else if (e.target.name === "closeCashier") closeCashier = e.target.value;
+  else return;
+  render();
+});
+document.addEventListener("input", (e) => {
+  const box = $("#countDifference");
+  if (!box || !e.target.form) return;
+  const f = e.target.form.elements;
+  if (!f.counted || !f.expected_drawer) return;
+  const diff =
+    Math.round(Number(f.counted.value) * 100) -
+    Math.round(Number(f.expected_drawer.value) * 100);
+  box.textContent = f.counted.value ? "Difference NPR " + fmt(diff) : "";
+});
+
+function counterView() {
+  page = "billing";
+  const active = S.shifts[0];
+  document.title = "Sales counter · Khata ERP";
+  $("#app").innerHTML =
+    '<section class="portal">' +
+    heading(
+      esc(S.company.name),
+      esc(S.username) + " · Cashier",
+      S.companies
+        .filter((c) => c.id !== S.company.id)
+        .map((c) => button(esc(c.name), "switch:" + c.id))
+        .join("") +
+        button("Password", "new:change_password", "key-round") +
+        (S.mfa ? "" : button("Set up MFA", "new:begin_mfa", "shield")) +
+        button("Sign out", "logout", "log-out"),
+    ) +
+    '<article class="sheet"><div class="tools"><h2>' +
+    (active
+      ? "Register #" + active.id + " · NPR " + fmt(active.expected)
+      : "Register closed") +
+    '</h2><div class="actions">' +
+    button('<span id="drafts">Held bills</span>', "drafts", "files") +
+    (active
+      ? button("Close register", "new:close_shift") +
+        (S.items.length
+          ? button("POS sale · F2", "new:pos", "plus", "primary")
+          : "No priced items")
+      : button("Open register", "new:open_shift", "lock-open", "primary")) +
+    "</div></div>" +
+    table(
+      ["Recent sales", "Date", "Reference", "VAT", "NPR"],
+      S.docs.map((d) => [
+        "doc:" + d.id,
+        esc(d.number) + (d.reversed ? " " + badge("Reversed", "amber") : ""),
+        d.day,
+        esc(d.data.payment_ref),
+        money(d.tax),
+        money(d.total),
+      ]),
+    ) +
+    "</article></section>";
+  checkpoints.count();
+  checkpoints.savePlace();
+  icons();
+}
+function counterReceipt(d) {
+  if (!d) return toast("Refresh the counter to see recent bills.");
+  show(
+    esc(d.number) + " · " + d.day,
+    table(
+      ["Item", "Quantity", "VAT", "Total"],
+      d.data.lines.map((l) => [
+        "",
+        esc(l.name),
+        billedUnits(l),
+        money(l.tax),
+        money(l.net + l.tax),
+      ]),
+    ) +
+      "<h2>Total NPR " +
+      fmt(d.total) +
+      "</h2>" +
+      billingDetail(d),
     true,
   );
 }

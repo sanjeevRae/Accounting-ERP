@@ -1,6 +1,6 @@
 # Control desk operator guide
 
-Open **Control desk** from Management. After upgrading an existing installation, apply migrations through 0018 and deploy the same version of the static files. Existing products keep average costing. Automatic postings, two-step requisitions and bilingual headings start disabled.
+Open **Control desk** from Management. After upgrading an existing installation, apply migrations through 0019 and deploy the same version of the static files. Existing products keep average costing. Automatic postings, two-step requisitions and bilingual headings start disabled.
 
 ## Stock
 

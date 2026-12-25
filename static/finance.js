@@ -200,13 +200,15 @@ document.addEventListener("input", (e) => {
   else salaryTotal();
 });
 const financeTitles = {
+  save_template: "Save journal template",
+  archive_template: "Archive journal template",
   loan: "Receive term loan",
   loan_payment: "Record loan installment",
   writeoff: "Write off outstanding balance",
   pay_run: "Run monthly payroll",
   funds: "Funds transfer",
   tax_payment: "Record tax settlement",
-  journal_policy: "Manual journal policy",
+  journal_policy: "Review policy",
   attendance: "Record attendance",
   ledger_group: "Change ledger group",
   journal_review: "Review journal",
@@ -326,7 +328,7 @@ function financeView() {
                   ? "red"
                   : "",
             ),
-            esc(j.reviewer__username || "—"),
+            esc(j.reviewer__username || "N/A"),
             j.voucher_id
               ? button("Voucher", "doc:" + j.voucher_id, "", "link")
               : writeBtn(
@@ -367,7 +369,7 @@ function financeView() {
           : !s.due
             ? badge("Complete")
             : badge(s.due, s.due <= S.today ? "amber" : "blue"),
-        !s.stopped && s.due ? money(s.amount) : "—",
+        !s.stopped && s.due ? money(s.amount) : "N/A",
         owner && !s.stopped && s.due
           ? (s.due <= S.today ? writeBtn("Post", "installment:" + s.id) : "") +
             writeBtn("Stop", "stop_schedule:" + s.id)
@@ -392,7 +394,7 @@ function financeView() {
             esc(p.name),
             money(balance),
             customerLimit(p),
-            p.credit_limit == null ? "—" : money(p.credit_limit - balance),
+            p.credit_limit == null ? "N/A" : money(p.credit_limit - balance),
             button("Statement", "statementFor:" + p.id, "", "link"),
             owner ? writeBtn("Edit limit", "credit_limit:" + p.id) : "",
           ];
@@ -614,14 +616,18 @@ function financeForm(kind, id) {
   const note = (text) => `<p class="full">${text}</p>`;
   if (kind === "journal_policy") {
     body =
-      note(
-        "Separate the preparer and reviewer for manual journal entries. Owner-managed schedules, transaction vouchers and fiscal closes follow their own controls.",
-      ) +
       select(
         "review",
-        "Require second reviewer",
+        "Approve manual journals",
         yn,
         S.reviewJournals ? "yes" : "no",
+        "",
+      ) +
+      select(
+        "resolve_before_close",
+        "Resolve issues before closing",
+        yn,
+        S.preferences.resolve_before_close ? "yes" : "no",
         "",
       );
   } else if (kind === "journal_review") {

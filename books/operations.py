@@ -424,6 +424,11 @@ def operate(c, user, role, action, data):
         msg = f"Opened shift #{shift.pk}"
     elif action == "close_shift":
         shift = c.shift_set.get(cashier=user, ended=None)
+        if "expected_shift" in data:
+            require(
+                str(shift.pk) == str(data["expected_shift"]),
+                "Register changed. Refresh and recount.",
+            )
         shift.counted = amount(field(data, "counted", 30))
         counts = {
             str(n): amount(data.get(f"note_{n}"), 1) for n in (1000, 500, 100, 50, 20, 10, 5, 2, 1)
@@ -434,22 +439,27 @@ def operate(c, user, role, action, data):
                 "Denominations differ from the counted amount.",
             )
             shift.denominations = counts
-        shift.expected = shift.opening + sum(
-            Entry.objects.filter(
-                document__company=c,
-                document__data__shift=shift.pk,
-                document__reversal__isnull=True,
-                account__book="cash",
-            ).values_list("amount", flat=True)
-        )
+        shift.expected = expected_cash(shift)
         require(shift.expected >= 0, "Check cash refunds before closing.")
+        if "expected_drawer" in data:
+            require(
+                amount(data["expected_drawer"]) == shift.expected,
+                "Cash changed. Refresh and recount.",
+            )
         shift.ended = now()
         shift.save()
         msg = f"Closed shift #{shift.pk}, variance NPR {(shift.counted - shift.expected) / 100:.2f}"
     elif action == "evidence":
         doc = fetch(Document, c, data.get("id"))
         require(
-            doc.kind not in ("payroll", "staff_advance") or role == "Owner",
+            role == "Owner"
+            or (
+                doc.kind not in ("payroll", "staff_advance")
+                and (
+                    not doc.reversal_of_id
+                    or doc.reversal_of.kind not in ("payroll", "staff_advance")
+                )
+            ),
             "Payroll is restricted.",
         )
         name = field(data, "filename", 120)
@@ -479,3 +489,17 @@ def operate(c, user, role, action, data):
         )
         msg = f"Attached evidence to {doc.number}"
     return msg, result
+
+
+def expected_cash(shift):
+    from django.db.models import Sum
+
+    return (
+        shift.opening
+        + Entry.objects.filter(
+            document__company_id=shift.company_id,
+            document__data__shift=shift.pk,
+            document__reversal__isnull=True,
+            account__book="cash",
+        ).aggregate(value=Sum("amount", default=0))["value"]
+    )

@@ -46,6 +46,23 @@ def tender(c, data, info, accounts, cash, total):
             "Choose two distinct payment accounts.",
         )
         result.append((code, second))
+    extra = data.get("extra_tenders", [])
+    require(isinstance(extra, list) and len(extra) < len(accounts), "Check additional payments.")
+    used = {code for code, _ in result}
+    remainder = total - second
+    for row in extra:
+        require(isinstance(row, dict), "Check additional payments.")
+        code = field(row, "account", 12)
+        paid = amount(row.get("amount"))
+        require(
+            code not in used and code in accounts and accounts[code].book in ("cash", "bank"),
+            "Select distinct cash or bank accounts.",
+        )
+        require(0 < paid < remainder, "Leave a positive first payment.")
+        used.add(code)
+        result.append((code, paid))
+        remainder -= paid
+    result[0] = (cash, remainder)
     ref = field(data, "payment_ref", 80, False)
     if ref:
         require(
@@ -227,7 +244,7 @@ def tracked_movements(c, doc, moves, data, original):
                             else f"{batch.code}:{Decimal(abs(n)) / 1000}"
                             for batch, n in parts
                         ),
-                        expiry=", ".join(str(batch.expiry or "—") for batch, n in parts)
+                        expiry=", ".join(str(batch.expiry or "N/A") for batch, n in parts)
                         if any(batch.expiry for batch, n in parts)
                         else "",
                     )

@@ -193,9 +193,29 @@ def exercise():
     race(lambda _: step(pk))
     assert company.sourcevoucher_set.filter(reference="M1").count() == 1
     assert company.importrun_set.get(pk=pk).state == "complete"
+    from books.review import desk
+
+    version = desk(company.membership_set.get(user=user), dict(id=invoices[0]))["version"]
+
+    def flag(i):
+        try:
+            dispatch(
+                action="voucher_review",
+                id=invoices[0],
+                version=version,
+                decision="Flag",
+                note=f"Check {i}",
+            )
+            return True
+        except ValueError as e:
+            if "Review changed" not in str(e):
+                raise
+            return False
+
+    assert sum(race(flag)) == 1
     call_command("verify_books")
     print(
-        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments and import workers passed."
+        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers and competing review decisions passed."
     )
 
 

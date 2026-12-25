@@ -305,10 +305,28 @@ function form(kind, id) {
         'inputmode="decimal"',
       );
       if (!supplier) body += pricingTier();
+      if (S.role === "Cashier") {
+        body =
+          input(
+            "counter_shift",
+            "Register",
+            S.shifts[0]?.id || "",
+            "text",
+            "readonly",
+          ) +
+          hidden("currency", "NPR") +
+          hidden("day", S.today) +
+          warehouseField() +
+          cashField();
+      }
       if (kind === "pos")
         body +=
           cashField("split_account", "Second account (optional)") +
           input("split_amount", "Second payment (NPR)", 0, "number", "", true) +
+          (S.accounts.filter((a) => a.book).length > 2
+            ? '<div class="full" id="extraPayments"></div>' +
+              button("Add payment", "addTender", "plus", "link")
+            : "") +
           input(
             "payment_ref",
             "Bank / wallet reference",
@@ -317,7 +335,15 @@ function form(kind, id) {
             "maxlength=80",
             true,
           );
-      body += input("bill_discount", "Invoice discount", 0, "number", "", true);
+      if (S.role !== "Cashier")
+        body += input(
+          "bill_discount",
+          "Invoice discount",
+          0,
+          "number",
+          "",
+          true,
+        );
       if (supplier) body += input("reference", "Supplier bill no.");
       body +=
         '<label class="full">Scan or enter SKU and press Enter<input id="scanSku" maxlength="40" autocomplete="off" placeholder="Item SKU"></label>';
@@ -549,7 +575,10 @@ function form(kind, id) {
       select(
         "role",
         "Access",
-        ["Viewer", "Accountant", "Remove"].map((k) => [k, k]),
+        ["Viewer", "Auditor", "Cashier", "Accountant", "Remove"].map((k) => [
+          k,
+          k,
+        ]),
       );
   }
   if (
@@ -650,11 +679,19 @@ function addLine(r) {
         "number",
         'data-qty="true"',
       ) +
-      input("price", "Rate", r ? r.price / 100 : "", "number") +
-      input("discount", "Discount", r ? r.discount / 100 : 0, "number");
+      input(
+        "price",
+        "Rate",
+        r ? r.price / 100 : "",
+        "number",
+        S.role === "Cashier" ? "readonly" : "",
+      ) +
+      (S.role === "Cashier"
+        ? hidden("discount", 0)
+        : input("discount", "Discount", r ? r.discount / 100 : 0, "number"));
   $("#lines").insertAdjacentHTML(
     "beforeend",
-    `<div class="line ${journal ? "journal" : ""}">${fields}${button("", "remove", "trash-2", "bare")}</div>`,
+    `<div class="line ${journal || S.role === "Cashier" ? "journal" : ""}">${fields}${button("", "remove", "trash-2", "bare")}</div>`,
   );
   const line = $("#lines").lastElementChild;
   trackingInputs(line);
@@ -822,9 +859,14 @@ function calculate() {
       }
       const step = BigInt(value("round_step") || 0),
         gross = step ? round(net + vat, step) * step : net + vat;
+      const paid = $$("#extraPayments input").reduce(
+        (n, x) => n + scaled(x.value),
+        scaled(value("split_amount")),
+      );
+      if (paid && paid >= gross) throw Error("Leave a positive first payment.");
       box.textContent =
         (step ? "Rounding " + showAmount(gross - net - vat) + " · " : "") +
-        `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(gross)}${value("split_amount") > 0 ? " · First payment NPR " + showAmount(gross - scaled(value("split_amount"))) : ""}`;
+        `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(gross)}${paid > 0n ? " · First payment NPR " + showAmount(gross - paid) : ""}`;
     } catch (e) {
       box.textContent = e.message;
     }
@@ -880,6 +922,15 @@ document.addEventListener("submit", async (e) => {
   const action = form.dataset.type;
   checkpoints.capture();
   const data = Object.fromEntries(new FormData(form));
+  if (action === "pos" && $("#extraPayments")?.childElementCount) {
+    data.extra_tenders = $$("#extraPayments .extraTender").map((row) => {
+      const ledger = row.querySelector("select"),
+        paid = row.querySelector("input");
+      delete data[ledger.name];
+      delete data[paid.name];
+      return { account: ledger.value, amount: paid.value };
+    });
+  }
   if (action === "valuation") data.rates = closingRates(form);
   if (action === "pay_run") data.employees = payRows();
   if (action === "match_exact")
@@ -950,6 +1001,11 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     await refresh();
+    // A late receipt must not replace the cashier's next bill.
+    if (action === "pos" && (!form.isConnected || !modal.open)) {
+      toast("Posted " + (S.d[result.doc]?.number || "sale"));
+      return;
+    }
     modal.close();
     modal.replaceChildren();
     if (result.doc) detail(result.doc);

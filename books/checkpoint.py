@@ -78,7 +78,12 @@ def vault(m):
     )
 
 
+COUNTER_ACTIONS = {"pos", "open_shift", "close_shift"}
+
+
 def allowed(m):
+    if m.role == "Cashier":
+        return COUNTER_ACTIONS
     return DRAFTS | PRIVATE if m.role == "Owner" else DRAFTS if m.role == "Accountant" else set()
 
 

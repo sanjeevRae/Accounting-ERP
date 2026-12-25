@@ -9,6 +9,207 @@ from playwright.sync_api import expect, sync_playwright
 
 @override_settings(DEMO=False, PRODUCTION=False)
 class BrowserTests(StaticLiveServerTestCase):
+    def test_counter_checkout(self):
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+
+        from .engine import create_company, execute
+
+        password = "Example-Secret-739!"
+        owner = User.objects.create_user("manager")
+        user = User.objects.create_user("clerk", password=password)
+        c = create_company(owner, dict(name="Corner Store"))
+        execute(
+            owner,
+            c.pk,
+            dict(action="member", key=str(uuid4()), username=user.username, role="Cashier"),
+        )
+        execute(
+            owner,
+            c.pk,
+            dict(
+                action="product",
+                key=str(uuid4()),
+                name="Repair",
+                sku="REP",
+                stock="no",
+                price=100,
+                unit="hrs",
+                taxable="yes",
+            ),
+        )
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=which("chromium"))
+            errors = []
+            page = browser.new_page()
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_default_timeout(7000)
+            page.goto(self.live_server_url)
+
+            def click(key):
+                page.locator(f'[data-go="{key}"]:visible').first.click()
+
+            def submit():
+                page.locator("form button.primary").click()
+
+            page.fill("[name=username]", user.username)
+            page.fill("[name=password]", password)
+            submit()
+            click("new:open_shift")
+            page.fill("[name=opening]", "20")
+            submit()
+            click("new:pos")
+            page.fill("#scanSku", "REP")
+            page.press("#scanSku", "Enter")
+            page.select_option("[name=cash]", "1000")
+            expect(page.locator("[name=price]")).not_to_be_editable()
+            expect(page.locator(".summary")).to_contain_text("113.00")
+            submit()
+            expect(page.locator("dialog h2").filter(has_text="Total NPR 113.00")).to_be_visible()
+            expect(page.locator("#modal")).not_to_contain_text("Gross profit")
+            click("close")
+            expect(page.locator(".sheet")).to_contain_text("POS-00001")
+            # Deliver a second sale's acknowledgement after the next form is open.
+            page.evaluate("""() => {
+                const send=window.fetch;
+                window.fetch=async (path,options)=>{
+                    const response=await send(path,options);
+                    if(options?.body && JSON.parse(options.body).action==='pos'){
+                        await new Promise(resolve=>{window.releaseSale=resolve});
+                    }
+                    return response;
+                };
+            }""")
+            click("new:pos")
+            page.fill("#scanSku", "REP")
+            page.press("#scanSku", "Enter")
+            page.select_option("[name=cash]", "1010")
+            submit()
+            page.wait_for_function("typeof window.releaseSale === 'function'")
+            click("close")
+            click("new:pos")
+            page.fill("#scanSku", "Next bill")
+            page.evaluate("window.releaseSale()")
+            expect(page.locator(".sheet")).to_contain_text("POS-00002")
+            expect(page.locator("#scanSku")).to_have_value("Next bill")
+            click("close")
+            click("new:close_shift")
+            expect(page.locator("[name=expected_drawer]")).to_have_value("133.00")
+            page.fill("[name=counted]", "132")
+            expect(page.locator("#countDifference")).to_contain_text("-1.00")
+            submit()
+            expect(page.locator(".sheet")).to_contain_text("Register closed")
+            self.assertFalse(errors)
+            browser.close()
+
+    def test_review_and_retail(self):
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+        from django.utils.timezone import localdate
+
+        from .engine import create_company, execute
+
+        password = "Example-Secret-739!"
+        owner = User.objects.create_user("manager", password=password)
+        auditor = User.objects.create_user("auditor", password=password)
+        c = create_company(owner, dict(name="Corner Store", vat=13))
+
+        def post(action, **kwargs):
+            return execute(
+                owner, c.pk, dict(action=action, key=str(uuid4()), day=str(localdate()), **kwargs)
+            )
+
+        post("member", username=auditor.username, role="Auditor")
+        post("account", code="1022", name="Wallet", kind="Asset", book="bank")
+        post("product", name="Repair", sku="REP", stock="no", price=100, unit="hrs", taxable="yes")
+        post("open_shift", opening=5)
+        doc = post(
+            "journal",
+            memo="Capital",
+            lines=[dict(account="1010", debit=20), dict(account="3000", credit=20)],
+        )["doc"]
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=which("chromium"))
+            errors = []
+            for user in (owner, auditor):
+                page = browser.new_page()
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.set_default_timeout(7000)
+                page.goto(self.live_server_url)
+
+                def click(key):
+                    page.locator(f'[data-go="{key}"]:visible').first.click()
+
+                def submit():
+                    page.locator("form button.primary").click()
+
+                page.fill("[name=username]", user.username)
+                page.fill("[name=password]", password)
+                submit()
+                click("accounting")
+                if user == owner:
+                    click(f"doc:{doc}")
+                    click(f"saveTemplate:{doc}")
+                    page.fill("[name=name]", "Capital deposit")
+                    submit()
+                    page.locator("#modal").wait_for(state="hidden")
+                    click("journalTemplates")
+                    click(f"duplicate:{doc}")
+                    expect(page.locator("[name=memo]")).to_have_value("Capital")
+                    expect(page.locator(".summary")).to_contain_text("Debit 20.00")
+                    click("close")
+                    click("billing")
+                    page.keyboard.press("F2")
+                    page.fill("#scanSku", "REP")
+                    page.press("#scanSku", "Enter")
+                    page.select_option("[name=cash]", "1000")
+                    page.fill("[name=split_amount]", "20")
+                    click("addTender")
+                    page.select_option("[name=extraAccount0]", "1022")
+                    page.fill("[name=extraPaid0]", "13")
+                    click("hold")
+                    page.locator("#modal").wait_for(state="hidden")
+                    click("drafts")
+                    page.locator(".draftrow").filter(has_text="POS sale").get_by_text(
+                        "Resume"
+                    ).click()
+                    expect(page.locator(".summary")).to_contain_text("First payment NPR 80.00")
+                    submit()
+                    expect(page.locator("#modal")).to_contain_text("Wallet · NPR 13.00")
+                    click("close")
+                    click("tab:Day close")
+                    expect(page.locator(".sheet")).to_contain_text("85.00")
+                    expect(page.locator(".sheet")).to_contain_text("Net billed")
+                    click("review")
+                    click(f"reviewDoc:{doc}")
+                    page.fill("[name=note]", "Check amount")
+                else:
+                    expect(page.locator('[data-go="new:journal"]')).to_have_count(0)
+                    click("review")
+                    page.select_option("[name=reviewMode]", "Open")
+                    click("reviewFilter")
+                    click(f"reviewDoc:{doc}")
+                    expect(page.locator("#reviewHistory")).to_contain_text("Check amount")
+                    page.select_option("[name=decision]", "Verify")
+                submit()
+                page.locator("#modal").wait_for(state="hidden")
+                if user == auditor:
+                    page.select_option("[name=reviewMode]", "Verified")
+                    click("reviewFilter")
+                    expect(page.locator("#reviewRows")).to_contain_text("Verified")
+                    with page.expect_download() as download:
+                        click("workpapers")
+                    self.assertIsNone(download.value.failure())
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    self.assertTrue(
+                        page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                    )
+                page.close()
+            self.assertFalse(errors)
+            browser.close()
+
     def test_billing(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))
@@ -465,7 +666,7 @@ class BrowserTests(StaticLiveServerTestCase):
             fill(reference="A23", qty=100, price="11.30")
             expect(page.locator(".summary")).to_contain_text("Total NPR 1,130.00")
             submit()
-            expect(page.locator("dialog")).to_contain_text("Total NPR 1,130.00")
+            expect(page.locator("dialog h2").filter(has_text="Total NPR 1,130.00")).to_be_visible()
             click("close")
             click("sales")
             click("new:quote")
@@ -478,7 +679,7 @@ class BrowserTests(StaticLiveServerTestCase):
             submit()
             page.get_by_text("Create invoice", exact=True).click()
             submit()
-            expect(page.locator("dialog")).to_contain_text("Total NPR 113.00")
+            expect(page.locator("dialog h2").filter(has_text="Total NPR 113.00")).to_be_visible()
             page.get_by_text("Record receipt", exact=True).click()
             fill(amount=50)
             submit()
@@ -634,7 +835,7 @@ class BrowserTests(StaticLiveServerTestCase):
             submit()
             page.get_by_text("Post", exact=True).click()
             submit()
-            expect(page.locator("dialog")).to_contain_text("Total NPR 50.00")
+            expect(page.locator("dialog h2").filter(has_text="Total NPR 50.00")).to_be_visible()
             click("close")
             click("tab:Credit limits")
             page.get_by_text("Edit limit", exact=True).click()
@@ -681,14 +882,16 @@ class BrowserTests(StaticLiveServerTestCase):
             fill(PF_employee=10)
             expect(page.locator(".summary")).to_contain_text("31,770.00")
             submit()
-            expect(page.locator("dialog")).to_contain_text("Total NPR 35,300.00")
+            expect(page.locator("dialog h2").filter(has_text="Total NPR 35,300.00")).to_be_visible()
             expect(page.locator("dialog")).to_contain_text("Take-home pay")
             click("close")
             click("tab:Assets")
             click("new:asset")
             fill(memo="Vehicle", amount=100000)
             submit()
-            expect(page.locator("dialog")).to_contain_text("Total NPR 100,000.00")
+            expect(
+                page.locator("dialog h2").filter(has_text="Total NPR 100,000.00")
+            ).to_be_visible()
             click("close")
             click("tab:Budgets")
             click("new:budget")
@@ -708,7 +911,7 @@ class BrowserTests(StaticLiveServerTestCase):
             fill(amount=113, memo="Transport", reference="X1", tds_rate="1.5")
             expect(page.locator(".summary")).to_contain_text("Net transfer NPR 111.50")
             submit()
-            expect(page.locator("dialog")).to_contain_text("Total NPR 113.00")
+            expect(page.locator("dialog h2").filter(has_text="Total NPR 113.00")).to_be_visible()
             expect(page.locator("dialog")).to_contain_text("TDS 1.5% on NPR 100.00")
             click("close")
             click("profile")

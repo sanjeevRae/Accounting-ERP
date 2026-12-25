@@ -356,6 +356,9 @@ const checkpoints = (() => {
       const f = modal.querySelector("form");
       if (!f) return;
       f.dataset.key = d.key;
+      if (d.kind === "pos")
+        for (const k of Object.keys(d.fields))
+          if (/^extraAccount\d+$/.test(k)) addTender(k.slice(12));
       restoreFields(f, d.fields);
       financeFields();
       if (f.elements.use_attendance) attendanceTotal(f);

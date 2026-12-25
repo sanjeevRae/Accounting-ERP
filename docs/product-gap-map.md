@@ -2,7 +2,7 @@
 
 Khata is a Nepal-focused accounting pilot. The comparison uses the requested products as workflow benchmarks. It is based on code, tests, and the accounting requirements, with no live vendor installations, version-specific feature audit, customer backups or vendor-certified export samples. A source label records provenance. It does not prove compatibility with that product's native database. IRD submission remains excluded by design.
 
-See the [Control desk guide](control-desk.md) and [billing and trading guide](trading.md) for the latest workflows and deployment notes.
+See the [role guide](review-desk.md), [Control desk guide](control-desk.md) and [billing and trading guide](trading.md) for the latest workflows and deployment notes.
 
 ## What works today
 
@@ -13,7 +13,7 @@ See the [Control desk guide](control-desk.md) and [billing and trading guide](tr
 | Tax | Editable and dated VAT, inclusive and exclusive amounts, exempt and zero rating, VAT on expenses, TDS by amount or percentage, settlement, recovery and reconciliation | Configurable eligibility and tax bands require professional review. No filing or certification |
 | Finance | Separate fixed-rate term loans, pooled borrowing, capital movements, scheduled journals, straight-line depreciation, disposal, budgets, financial ratios, realized FX differences on single bills, cheque recording, full payoff, cash flow and 13-week forecast | [Closing](closing.md) supports receivable and payable FX adjustments, customer interest, provisions and worksheet eliminations. Loan interest posts on payment |
 | Inventory | Average or FIFO by warehouse, stock cards, pack units, MRP, free quantities, multiple lots and serials, reservations, freight allocation, recipes, overhead, work in progress, expiry and scanner entry | Tracked production and opening stock remain open |
-| Continuity and access | Owner, accountant and viewer permissions, optional or enforced MFA, draft recovery, retry protection, event trail and backup tooling | Recovery depends on confirmed saves. Database administrators can modify stored data |
+| Continuity and access | Owner, accountant, auditor, cashier and viewer permissions, optional or enforced MFA, draft recovery, retry protection, event trail and backup tooling | Recovery depends on confirmed saves. Database administrators can modify stored data |
 | Migration | Vendor heading profiles, CSV, TSV, one-sheet XLSX, Tally contacts and six XML voucher types, reviewed opening reversal and comparison | Resumable replay supports 18 template types. Native backups need conversion |
 
 ## Comparison and acceptance targets
@@ -44,4 +44,4 @@ The rows identify workflows to prove in a side-by-side evaluation. Features and 
 
 ## Verification evidence
 
-The SQLite and PostgreSQL test runs each exercised 120 tests, including nine Chromium workflows and two performance checks. The concurrent writer exercise ran separately on both engines and included simultaneous requests for the same loan installment and a single POS reference. A 5,000-contact preview plus commit used 53 queries on SQLite and 27 queries on PostgreSQL in the local checks. These figures cover the service and database with synthetic data. They exclude upload, workbook conversion, page refresh and browser rendering. The workspace still loads full history in batches. A benchmark result is not an uptime or capacity guarantee.
+The SQLite and PostgreSQL test runs each exercised 130 tests, including 11 Chromium workflows and two performance checks. The concurrent writer exercise ran separately on both engines and included simultaneous requests for the same loan installment and a single POS reference. A 5,000-contact preview plus commit used 53 queries on SQLite and 27 queries on PostgreSQL in the local checks. These figures cover the service and database with synthetic data. They exclude upload, workbook conversion, page refresh and browser rendering. The workspace still loads full history in batches. A benchmark result is not an uptime or capacity guarantee.

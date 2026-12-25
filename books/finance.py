@@ -330,8 +330,16 @@ def finance(c, user, role, action, data):
             "Add an accountant to provide a second reviewer first.",
         )
         c.review_journals = flag == "yes"
-        c.save(update_fields=["review_journals"])
-        return f"Require manual journal review → {flag}", {}
+        guard = data.get(
+            "resolve_before_close", "yes" if c.preferences.get("resolve_before_close") else "no"
+        )
+        require(guard in ("yes", "no"), "Choose a closing policy.")
+        c.preferences["resolve_before_close"] = guard == "yes"
+        c.save(update_fields=["review_journals", "preferences"])
+        return (
+            f"Require manual journal review → {flag} · Resolve issues before closing → {guard}",
+            {},
+        )
     if action == "credit_limit":
         party = fetch(Party, c, data.get("party"))
         require(party.kind == "customer", "Select a customer.")
@@ -387,7 +395,7 @@ def finance_state(c, role):
         )
     reviews = (
         []
-        if role == "Viewer"
+        if role not in ("Owner", "Accountant")
         else list(
             c.journalrequest_set.order_by("-pk").values(
                 "id",

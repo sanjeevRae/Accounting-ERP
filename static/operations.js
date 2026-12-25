@@ -210,7 +210,9 @@ function operationsView() {
           esc(l.reference),
           money(l.amount),
           doc?.number ||
-            (l.match_group ? "Group · " + esc(l.match_group.slice(0, 8)) : "—"),
+            (l.match_group
+              ? "Group · " + esc(l.match_group.slice(0, 8))
+              : "N/A"),
           doc || l.match_group
             ? writeBtn(
                 l.match_group ? "Unmatch group" : "Unmatch",
@@ -302,8 +304,8 @@ function operationsView() {
         esc(x.cashier__username),
         new Date(x.started).toLocaleString(),
         money(x.opening),
-        x.ended ? money(x.expected) : "—",
-        x.ended ? money(x.counted) : "—",
+        x.ended ? money(x.expected) : "N/A",
+        x.ended ? money(x.counted) : "N/A",
         x.ended ? money(x.counted - x.expected) : badge("Open"),
       ]),
     );
@@ -561,7 +563,10 @@ function operationForm(kind, id) {
       content = amountField("opening", "Opening cash");
       break;
     case "close_shift":
-      content = amountField("counted", "Counted cash") + denominationFields();
+      content =
+        registerCount() +
+        amountField("counted", "Counted cash") +
+        denominationFields();
       break;
     case "disposal":
       content =
@@ -843,7 +848,7 @@ function extras(d) {
      : ""
  }
  <div class="internal"><div class="actions">${files.map((f) => `<a href="/evidence/${f.id}/" download>${esc(f.name)}</a>`).join(" ")}
- ${d.kind !== "payroll" || ownerOnly() ? writeBtn("Attach evidence", "evidence:" + d.id) : ""}
+ ${ownerOnly() || ![d.kind, S.d[d.original]?.kind].some((k) => ["payroll", "staff_advance"].includes(k)) ? writeBtn("Attach evidence", "evidence:" + d.id) : ""}
  ${canReturn ? writeBtn(d.kind === "purchase" ? "Debit note" : "Credit note", (d.kind === "purchase" ? "debit:" : "credit:") + d.id) : ""}
  ${ownerOnly() && !d.reversed && d.balance > 0 && ["sale", "purchase"].includes(d.kind) ? writeBtn("Write off balance", "writeoff:" + d.id) : ""}
  ${d.kind === "asset" && !d.reversed && !disposed(d.id) ? writeBtn("Dispose asset", "disposal:" + d.id) : ""}</div></div>`;

@@ -313,8 +313,8 @@ function buildRegister(all) {
             d.number,
             esc(partyName(d)),
             accountName(e.code),
-            ref.data.tds_base ? money(ref.data.tds_base) : "—",
-            ref.data.tds_rate ? ref.data.tds_rate / 100 + "%" : "—",
+            ref.data.tds_base ? money(ref.data.tds_base) : "N/A",
+            ref.data.tds_rate ? ref.data.tds_rate / 100 + "%" : "N/A",
             ...drcr(e.amount),
           ];
         },
@@ -378,7 +378,7 @@ function stockCard(docs, all) {
         qty / 1000,
         money(m.value),
         money(value),
-        qty ? money(Math.round((value * 1000) / qty)) : "—",
+        qty ? money(Math.round((value * 1000) / qty)) : "N/A",
       ],
       all,
     )
@@ -511,10 +511,10 @@ function taxBooks(entries, docs, all) {
         esc(
           d.original
             ? original.number
-            : original.data.reference || original.data.original || "—",
+            : original.data.reference || original.data.original || "N/A",
         ),
         esc(partyName(original)),
-        esc(original.data.party?.[1] || "—"),
+        esc(original.data.party?.[1] || "N/A"),
         original.data.vat / 100 + "%",
         ...amounts.map((v) => money(v)),
       ],
@@ -593,7 +593,7 @@ function performanceReport(entries, during) {
     liabilities = -total(entries, "Liability"),
     equity = assets - liabilities;
   const ratio = (n, d, pct = false) =>
-    d <= 0 ? "—" : ((n / d) * (pct ? 100 : 1)).toFixed(2) + (pct ? "%" : "×");
+    d <= 0 ? "N/A" : ((n / d) * (pct ? 100 : 1)).toFixed(2) + (pct ? "%" : "×");
   return (
     table(
       ["Measure", "Calculation", "Result"],

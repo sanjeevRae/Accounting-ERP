@@ -79,6 +79,16 @@ class RegisterBenchmark(TestCase):
                     for a, v in ((bank, 100), (capital, -100))
                 ]
             )
+        from .review import PAGE, desk
+
+        for mode in ("Pending", "Uncleared"):
+            begin = perf_counter()
+            with self.assertNumQueries(1):
+                page = desk(member, dict(start=str(start), end=str(end), mode=mode))
+            elapsed = (perf_counter() - begin) * 1000
+            self.assertEqual(len(page["rows"]), PAGE)
+            self.assertTrue(page["more"])
+            print(f"{connection.vendor} review {mode} · {PAGE} rows of 10000 · {elapsed:.1f} ms")
         for offset in (0, 9900):
             timings = []
             for i in range(8):

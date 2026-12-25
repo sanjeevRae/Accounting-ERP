@@ -4,7 +4,7 @@ Start with an NPR opening, voucher history, or both in sequence. Try the [practi
 
 ## Before the first import
 
-1. Back up the installation. Install the pinned requirements, apply Django migrations through 0018 and deploy the updated static files together. Use the [VPS guide](vps.md) for production packaging.
+1. Back up the installation. Install the pinned requirements, apply Django migrations through 0019 and deploy the updated static files together. Use the [VPS guide](vps.md) for production packaging.
 2. Agree on a cutover date with the accountant. Prefer the day after an approved fiscal close. Keep the source read-only after the final export. Export the closing **balance sheet trial balance** including retained earnings, all banks, cash, VAT, TDS and control balances. Omit headers above the column titles, totals, zero lines, subtotals and closing income and expense lines. Do not drop a nonzero profit or loss. Close it in the source first.
 3. Export outstanding bills, unused advances, stock by location at carrying value and the asset register. Keep supplier invoices and customer invoices separate from advances. Make a list of uncleared cheques and deposits and reconcile each bank. Opening cash and bank balances are ledger amounts. Outstanding instruments are not reconstructed automatically.
 4. Create a new company for financial balances. A company with existing vouchers or period locks can still import new master records. Existing master records are never overwritten. Review the business name and account codes. Add a second accountant if the journal review policy is on.

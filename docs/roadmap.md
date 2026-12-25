@@ -2,6 +2,11 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Accounting and retail
+
+- [x] Add auditor and cashier access, voucher verification, issue tracking and an optional closing control.
+- [x] Export workpapers, save journal templates, split payments across ledgers and reconcile daily sales. See the [role guide](review-desk.md).
+
 ## Migration center
 
 - [x] Add source profiles, Tally XML voucher conversion, ledger suggestions and [practice files](import-examples/README.md). Match all eight source accounts in an isolated Compose rehearsal.
@@ -116,8 +121,8 @@ The pilot delivers selected workflows across the requested modules. These accept
 
 | Area | What still needs to be delivered or verified |
 | --- | --- |
-| Billing | Live QR collection, provider confirmation, live email delivery verification, flexible page design, more than two tenders and offline cold start with device conflict handling |
-| Ledger | Custom posting templates beyond journal series, automatic group consolidation, persistent elimination history and cross-branch trading |
+| Billing | Live QR collection, provider confirmation, live email delivery verification, flexible page design and offline cold start with device conflict handling |
+| Ledger | Templates for non-journal vouchers, automatic group consolidation, persistent elimination history and cross-branch trading |
 | Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts, BS payroll periods and leave accrual |
 | Stock | Tracked opening imports and production, multiple concurrent shipments per order and date-specific lots within a single purchase line |
 | Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |

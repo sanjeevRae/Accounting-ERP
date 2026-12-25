@@ -1653,3 +1653,32 @@ button.bsButton {
 .migration #mappedHistory {
   min-width: 0;
 }
+
+.reviewFilters,
+.extraTender {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+.reviewFilters label,
+.extraTender label {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.reviewLine {
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.reviewLine small {
+  display: block;
+  margin: 5px 0;
+}
+.extraTender + .extraTender {
+  margin-top: 12px;
+}
+#extraPayments:empty,
+#countDifference:empty {
+  display: none;
+}

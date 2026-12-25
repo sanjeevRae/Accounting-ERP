@@ -28,7 +28,10 @@ def logo(request, pk):
     if not authorized(request):
         raise Http404
     layout = BillLayout.objects.filter(
-        pk=pk, company_id__in=book_memberships(request.user).values("company_id")
+        pk=pk,
+        company_id__in=(
+            book_memberships(request.user) | request.user.membership_set.filter(role="Cashier")
+        ).values("company_id"),
     ).first()
     if not layout or not layout.logo:
         raise Http404
@@ -47,7 +50,13 @@ def evidence(request, pk):
         .first()
     )
     if not file or (
-        file.document.kind in ("payroll", "staff_advance")
+        (
+            file.document.kind in ("payroll", "staff_advance")
+            or (
+                file.document.reversal_of_id
+                and file.document.reversal_of.kind in ("payroll", "staff_advance")
+            )
+        )
         and not request.user.membership_set.filter(company=file.company, role="Owner").exists()
     ):
         raise Http404
@@ -129,6 +138,10 @@ def state(request, data):
         )
         return result
     result["scope"] = scope(m)
+    if m.role == "Cashier":
+        result.update(available(m))
+        result.update(counter_state(m))
+        return result
     delta = data.get("scope") == result["scope"]
     after = int(data.get("after", 0)) if delta else 0
     require(0 <= after < 2**53, "Invalid cursor.")
@@ -139,6 +152,15 @@ def state(request, data):
     from .finance import finance_state
 
     result.update(finance_state(c, m.role))
+    result["journalTemplates"] = (
+        list(
+            c.journaltemplate_set.filter(active=True)
+            .order_by("name")
+            .values("id", "name", "source_id", "author__username")
+        )
+        if m.role in ("Owner", "Accountant")
+        else []
+    )
     approvals = c.approval_set.order_by("-pk")
     if not owner:
         approvals = approvals.exclude(kind="Leave")
@@ -210,7 +232,11 @@ def state(request, data):
         files=list(
             c.evidence_set.exclude(
                 document__kind__in=["payroll", "staff_advance"] if not owner else []
-            ).values("id", "name", "document_id")
+            )
+            .exclude(
+                document__reversal_of__kind__in=["payroll", "staff_advance"] if not owner else []
+            )
+            .values("id", "name", "document_id")
         ),
         require_po=c.require_po,
     )
@@ -515,8 +541,10 @@ def api(request):
             if action == "loan_schedule":
                 from .loans import schedule
 
-                m = request.user.membership_set.select_related("company").get(
-                    company_id=data["cid"]
+                m = (
+                    book_memberships(request.user)
+                    .select_related("company")
+                    .get(company_id=data["cid"])
                 )
                 require(not m.access.get("requests_only"), "Book access restricted.")
                 require(data.get("loan") or m.role in ("Owner", "Accountant"), "Read-only account.")
@@ -568,15 +596,21 @@ def api(request):
                 from .reports import portfolio
 
                 return JsonResponse(portfolio(request.user, data))
-            if action in ("history", "audit", "account_book"):
-                membership = request.user.membership_set.select_related("company").get(
-                    company_id=data["cid"]
+            if action in ("history", "audit", "account_book", "review_desk"):
+                membership = (
+                    book_memberships(request.user)
+                    .select_related("company")
+                    .get(company_id=data["cid"])
                 )
                 require(
                     not membership.access.get("requests_only")
                     and data.get("scope") == scope(membership),
                     "Access changed. Reload the workspace.",
                 )
+                if action == "review_desk":
+                    from .review import desk
+
+                    return JsonResponse(desk(membership, data))
                 if action == "account_book":
                     from .registers import account_book
 
@@ -622,7 +656,7 @@ def vouchers(request, cid):
         return HttpResponseNotAllowed(["GET"])
     if not authorized(request):
         return JsonResponse({"error": "Sign in first."}, status=401)
-    m = request.user.membership_set.filter(company_id=cid).select_related("company").first()
+    m = book_memberships(request.user).filter(company_id=cid).select_related("company").first()
     if not m or m.access.get("requests_only"):
         raise Http404
     try:
@@ -666,3 +700,90 @@ def vouchers(request, cid):
     workbook.save(output)
     output.seek(0)
     return FileResponse(output, as_attachment=True, filename=f"vouchers-{cid}.xlsx")
+
+
+@never_cache
+def workpapers(request, cid):
+    from .review import ROLES, period, workbook
+
+    if request.method != "GET":
+        from django.http import HttpResponseNotAllowed
+
+        return HttpResponseNotAllowed(["GET"])
+    if not authorized(request):
+        raise Http404
+    try:
+        start, end = period(request.GET)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    with transaction.atomic():
+        if connection.vendor == "postgresql" and not connection.savepoint_ids:
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        m = (
+            book_memberships(request.user)
+            .select_related("company")
+            .filter(company_id=cid, role__in=ROLES)
+            .first()
+        )
+        if not m:
+            raise Http404
+        file = workbook(m, start, end)
+    return FileResponse(file, as_attachment=True, filename=f"review-{cid}-{start}-{end}.xlsx")
+
+
+def counter_state(m):
+    """Whitelist counter data. Never serialize company books, customer lists or inventory costs."""
+    from .operations import expected_cash
+
+    c = m.company
+    shift = c.shift_set.filter(cashier=m.user, ended=None).first()
+    receipts = c.document_set.filter(author=m.user, kind="pos", data__counter=True).order_by("-pk")
+    if shift:
+        receipts = receipts.filter(data__shift=shift.pk)
+    docs = []
+    for d in receipts.values(
+        "id", "number", "day", "total", "tax", "memo", "kind", "data", "reversal__id"
+    )[:50]:
+        d.update(
+            bs=str(bs.date.from_datetime_date(d["day"])),
+            author=m.user.username,
+            reversed=d.pop("reversal__id"),
+            entries=[],
+            moves=[],
+            allocations=[],
+        )
+        docs.append(d)
+    return dict(
+        company=dict(id=c.id, name=c.name, vat=c.vat),
+        access={},
+        role=m.role,
+        docs=docs,
+        more=False,
+        accounts=list(
+            c.account_set.filter(book__in=("cash", "bank")).values("id", "code", "book", "name")
+        ),
+        items=list(
+            c.product_set.filter(price__gt=0)
+            .order_by("name")
+            .values(
+                "id", "name", "sku", "price", "units", "unit", "taxable", "tracking", "buy", "free"
+            )
+        ),
+        vatRates=list(c.vatrate_set.order_by("-effective").values("effective", "rate")),
+        warehouses=list(c.warehouse_set.order_by("id").values_list("name", flat=True)),
+        shifts=[
+            dict(
+                id=shift.pk,
+                cashier__username=m.user.username,
+                opening=shift.opening,
+                expected=expected_cash(shift),
+            )
+        ]
+        if shift
+        else [],
+        parties=[],
+        projects=[],
+        holds=[],
+        prices=[],
+    )

@@ -24,7 +24,7 @@ const pretty = (
   d,
   opt = { month: "short", day: "numeric", year: "numeric" },
 ) =>
-  d ? date(d).toLocaleDateString("en-US", { timeZone: "UTC", ...opt }) : "—";
+  d ? date(d).toLocaleDateString("en-US", { timeZone: "UTC", ...opt }) : "N/A";
 const iso = (d) => d.toISOString().slice(0, 10);
 const month = (d, n = 0) =>
   iso(
@@ -52,6 +52,7 @@ const pages = {
   finance: ["Finance desk", "landmark"],
   resources: ["Payroll & assets", "briefcase-business"],
   reports: ["Reports", "chart-column"],
+  review: ["Review desk", "clipboard-check"],
   audit: ["Audit trail", "history"],
   settings: ["Settings", "settings"],
 };
@@ -154,11 +155,11 @@ async function refresh() {
       more = chunk.more;
     }
     current.cursor = incoming.at(-1)?.id || prev.cursor || 0;
-    if (prev.scope === current.scope) {
+    if (prev.scope === current.scope && current.role !== "Cashier") {
       for (const d of prev.docs)
         for (const e of d.entries) e.cleared = current.cleared?.[e.id] || null;
       current.docs = incoming.concat(prev.docs);
-    } else if (prev.scope) {
+    } else if (prev.scope && prev.scope !== current.scope) {
       location.reload();
       return;
     }
@@ -205,7 +206,8 @@ async function refresh() {
     S.balances = new Map();
     for (const e of S.entries)
       S.balances.set(e.code, (S.balances.get(e.code) || 0) + e.amount);
-    S.write = S.role !== "Viewer" && !S.access.requests_only;
+    S.write =
+      ["Owner", "Accountant"].includes(S.role) && !S.access.requests_only;
     rangeFrom ||= S.fy;
     rangeTo ||= S.today;
   }
@@ -226,6 +228,7 @@ function render() {
       "</article></div>";
     return;
   }
+  if (S.role === "Cashier") return counterView();
   if (S.requestDesk) return requestDesk();
   if (S.portals?.length) return portalView();
   if (S.guest || !S.company) {
@@ -237,7 +240,7 @@ function render() {
  ${button(`<span class="companyLogo">${icon("building-2")}</span><span>${esc(S.company.name)}</span>${icon("chevrons-up-down")}`, "companies", "", "company")}
  <nav><small>Workspace</small>${["dashboard", "billing", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
  <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", "operations", "resources", "controls", "reports"].map(nav).join("")}</nav>
- <div class="bottom">${nav("audit")}${nav("settings")}</div>
+ <div class="bottom">${canReview() ? nav("review") : ""}${nav("audit")}${nav("settings")}</div>
  </aside><div class="veil" data-go="menu"></div>
  <main><div class="top">
  ${button("", "menu", "menu", "bare hamburger")}
@@ -264,6 +267,7 @@ function render() {
   document.title = pages[page][0] + " · Khata ERP";
   checkpoints.count();
   checkpoints.savePlace();
+  if (page === "review" && canReview()) loadReview();
   if (page === "registers") registerLoad();
   icons();
 }
@@ -350,7 +354,7 @@ function dashboard() {
           idx === 3 ? data[n - 1][key] : sum(data.slice(0, n), (m) => m[key]);
       const delta = before ? ((v - before) / Math.abs(before)) * 100 : 0;
       return `<article class="metric" style="--accent:${colors[[0, 2, 1, 3][idx]]}"><div><span class="tile">${icon(i)}</span>${label}</div><strong><small>NPR</small> ${fmt(v, v % 100 ? 2 : 0)}</strong>
-  <footer>${before ? `<span class="trend ${(idx === 1 || idx === 3 ? delta > 0 : delta < 0) ? "bad" : ""}">${icon(delta >= 0 ? "arrow-up-right" : "arrow-down-right")}${Math.abs(delta).toFixed(1)}%</span>` : "—"} <small>vs prior</small>${spark(values, colors[[0, 2, 1, 3][idx]])}</footer></article>`;
+  <footer>${before ? `<span class="trend ${(idx === 1 || idx === 3 ? delta > 0 : delta < 0) ? "bad" : ""}">${icon(delta >= 0 ? "arrow-up-right" : "arrow-down-right")}${Math.abs(delta).toFixed(1)}%</span>` : "N/A"} <small>vs prior</small>${spark(values, colors[[0, 2, 1, 3][idx]])}</footer></article>`;
     })
     .join("");
   const groups = S.accounts
@@ -661,6 +665,10 @@ function report() {
   }
 }
 function workspace() {
+  if (page === "review")
+    return canReview()
+      ? reviewView()
+      : heading("Review desk", "Access restricted");
   if (page === "controls") return controlsView();
   if (page === "billing") return billingView();
   if (page === "registers") return registerView();
@@ -702,7 +710,8 @@ function workspace() {
     actions =
       page === "accounting"
         ? S.write
-          ? (ownerOnly() ? button("Ledger groups", "new:ledger_group") : "") +
+          ? button("Templates", "journalTemplates", "files") +
+            (ownerOnly() ? button("Ledger groups", "new:ledger_group") : "") +
             button("Add account", "new:account")
           : ""
         : S.write
@@ -972,7 +981,7 @@ function workspace() {
           esc(partyName(e.doc)),
           ...drcr(e.amount),
           tab === "Cash"
-            ? "—"
+            ? "N/A"
             : S.write
               ? button(e.cleared || "Clear", "clear:" + e.id, "", "link")
               : e.cleared || "Open",
@@ -1034,7 +1043,7 @@ function settingsPage() {
       "Manage company details and access",
       button("New company", "new:company", "plus", "primary"),
     ) +
-    `<article class="sheet pad"><h2>${esc(S.company.name)}</h2><p>${esc(S.company.address)} · PAN ${esc(S.company.pan) || "—"} · VAT ${vatFor(S.today) / 100}%</p>${owner ? button("Edit company", "new:settings") + button("Schedule VAT", "new:vat_rate") : ""}
+    `<article class="sheet pad"><h2>${esc(S.company.name)}</h2><p>${esc(S.company.address)} · PAN ${esc(S.company.pan) || "N/A"} · VAT ${vatFor(S.today) / 100}%</p>${owner ? button("Edit company", "new:settings") + button("Schedule VAT", "new:vat_rate") : ""}
     ${
       S.vatRates.length
         ? table(
@@ -1050,7 +1059,7 @@ function settingsPage() {
  <hr><h2>Accounting period</h2><p>FY ${S.fyLabel} · ${S.fy} – ${S.end} · ${S.company.lock ? "Locked through " + S.company.lock : "Open"}</p>${owner ? button("Lock period", "new:lock", "lock") : ""}<hr>
  ${
    owner
-     ? `<h2>Team members</h2><p>Owners manage settings. Accountants can post and reverse transactions. Viewers have read access. Employee profiles and salary descriptions are owner-only. Financial amounts remain visible.</p>${button("Manage access", "new:member")}${table(
+     ? `<h2>Team members</h2><p>Owners manage settings. Accountants post and reverse. Cashiers sell at retail prices. Auditors review vouchers. Viewers can read books. Employee profiles and salary descriptions are owner-only. Financial amounts remain visible.</p>${button("Manage access", "new:member")}${table(
          ["Username", "Role"],
          S.members.map((m) => ["", esc(m.user__username), m.role]),
        )}`
@@ -1060,6 +1069,7 @@ function settingsPage() {
 }
 
 function detail(id) {
+  if (S.role === "Cashier") return counterReceipt(S.d[id]);
   recentDocs = [Number(id), ...recentDocs.filter((k) => k != id)].slice(0, 5);
   checkpoints.savePlace();
   const d = S.d[id],
@@ -1168,6 +1178,7 @@ function download(source = document) {
 }
 function go(dest, el) {
   const [key, arg, id] = dest.split(":");
+  if (reviewAction(key, arg, id)) return;
   if (controlAction(key, arg, el)) return;
   if (pages[key] || ["all", "ledger", "tab", "fy", "overdue"].includes(key)) {
     modal.close();
@@ -1497,6 +1508,7 @@ document.addEventListener("keydown", (e) => {
   if (
     (e.metaKey || e.ctrlKey) &&
     e.key.toLowerCase() === "k" &&
+    S.role !== "Cashier" &&
     S.company &&
     !modal.open
   ) {

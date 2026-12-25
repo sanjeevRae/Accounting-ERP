@@ -119,7 +119,7 @@ function loanTable(plan) {
           ? r.voucher + " · " + r.paid
           : r.due < S.today
             ? badge("Overdue", "red")
-            : "—",
+            : "N/A",
       ]),
     )
   );
