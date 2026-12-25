@@ -12,6 +12,248 @@ from .models import Document, Entry, Event, Membership, Movement
 
 
 class PostingTests(TestCase):
+    def adjustment(self, method, **kw):
+        from .valuation import calculate
+
+        data = dict(method=method, day=self.day, **kw)
+        return self.do("valuation", **data, memo="Review", token=calculate(self.c, data)["token"])
+
+    def test_period_adjustments_and_late_receipts(self):
+        from .valuation import calculate
+
+        start = str(localdate() - timedelta(days=10))
+        mid = str(localdate() - timedelta(days=5))
+        inv = self.do(
+            "sale",
+            day=start,
+            party=self.customer,
+            lines=[dict(product=self.service, price=1000, qty=1)],
+        )
+        data = dict(method="late", day=self.day, start=start, rate="36.5")
+        plan = calculate(self.c, data)
+        self.assertEqual(plan["change"], 1000)
+        self.do("receipt", party=self.customer, day=mid, lines=[dict(invoice=inv.pk, amount=500)])
+        with self.assertRaisesRegex(ValueError, "Preview"):
+            self.do("valuation", **data, memo="Stale", token=plan["token"])
+        adj = self.adjustment("late", rate="36.5", start=start)
+        self.assertEqual((adj.total, self.balance("INTREC")), (750, 750))
+        with self.assertRaisesRegex(ValueError, "overlaps"):
+            calculate(self.c, data)
+        receipt = self.do("interest_receipt", party=self.customer, amount="7.50", memo="Collected")
+        with self.assertRaises(ValueError):
+            self.reverse(adj)
+        with self.assertRaises(ValueError):
+            self.do("interest_receipt", party=self.customer, amount=1, memo="Extra")
+        self.adjustment("provision", rate="10")
+        self.assertEqual(self.balance("ALLOW"), -5000)
+        self.adjustment("provision", rate="5")
+        self.assertEqual(self.balance("ALLOW"), -2500)
+        self.do("receipt", party=self.customer, lines=[dict(invoice=inv.pk, amount=500)])
+        self.adjustment("provision", rate="5")
+        self.assertEqual(self.balance("ALLOW"), 0)
+        self.reconcile()
+        self.reverse(receipt)
+        self.reverse(adj)
+        self.reconcile()
+
+    def test_interest_only_for_days_payment_was_outstanding(self):
+        from .valuation import calculate
+
+        def ago(days):
+            return str(localdate() - timedelta(days=days))
+
+        inv = self.do(
+            "sale",
+            day=ago(10),
+            party=self.customer,
+            lines=[dict(product=self.service, qty=1, price=1000)],
+        )
+        paid = self.do(
+            "receipt", day=ago(8), party=self.customer, lines=[dict(invoice=inv.id, amount=600)]
+        )
+        self.do("reversal", day=ago(3), original=paid.pk, memo="Returned")
+        plan = calculate(self.c, dict(day=self.day, start=ago(10), rate="36.50", method="late"))
+        self.assertEqual(plan["change"], 700)
+        self.assertEqual(plan["rows"][0]["balance"], 100000)
+
+    def test_automatic_interest_repeated_run(self):
+        from django.core.management import call_command
+
+        start = str(localdate() - timedelta(days=11))
+        self.do(
+            "sale",
+            day=start,
+            party=self.customer,
+            lines=[dict(product=self.service, price=1000, qty=1)],
+        )
+        self.do("interest_policy", enabled="yes", start=start, rate="36.50")
+        for _ in range(2):
+            call_command("run_schedules")
+        self.assertEqual(self.balance("INTREC"), 1000)
+        self.assertEqual(self.c.document_set.filter(kind="accrual").count(), 1)
+        self.reconcile()
+
+    def test_fx_revaluation_and_releases(self):
+        inv = self.do(
+            "sale",
+            party=self.customer,
+            currency="USD",
+            rate=125,
+            lines=[dict(product=self.service, qty=1, price=10)],
+        )
+        bill = self.do(
+            "purchase",
+            party=self.supplier,
+            reference="FX",
+            currency="USD",
+            rate=125,
+            lines=[dict(product=self.service, qty=1, price=6)],
+        )
+        with self.assertRaises(ValueError):
+            self.adjustment("fx_sale", rates={})
+        self.adjustment("fx_sale", rates={"USD": "130"})
+        self.adjustment("fx_purchase", rates={"USD": "130"})
+        self.assertEqual(
+            (self.balance("FXAR"), self.balance("FXAP"), self.balance("FXPL")), (5000, -3000, -2000)
+        )
+        self.do(
+            "receipt", party=self.customer, lines=[dict(invoice=inv.pk, amount=1250)], actual=1310
+        )
+        self.do(
+            "payment", party=self.supplier, lines=[dict(invoice=bill.pk, amount=750)], actual=785
+        )
+        for key in ("fx_sale", "fx_purchase"):
+            self.adjustment(key, rates={})
+        self.assertEqual(self.balance("FXPL"), 0)
+        self.reconcile()
+
+    def test_partial_reservation_and_invoice_rounding(self):
+        self.buy()
+        self.do(
+            "reserve",
+            product=self.item,
+            party=self.customer,
+            qty=6,
+            warehouse="Main",
+            until=self.day,
+        )
+        hold = self.c.reservation_set.get()
+        sale = self.do(
+            "sale",
+            reservation=hold.pk,
+            party=self.customer,
+            round_step="100",
+            lines=[dict(product=self.item, qty=2, price="10.10")],
+        )
+        hold.refresh_from_db()
+        self.assertEqual((sale.total, hold.quantity, sale.tax), (2300, 4000, 263))
+        self.assertEqual(self.balance("RND"), -17)
+        for _ in range(2):
+            self.do("credit", product=self.item, against=sale.pk, qty=1, memo="Return")
+        self.assertEqual((self.balance("RND"), remaining(sale)), (0, 0))
+        self.reconcile()
+
+    def test_prepaid_and_refinanced_loan(self):
+        from .loans import schedule
+
+        loan = self.do("loan", **self.loan_terms())
+        args = dict(loan=loan.pk, account="5900", memo="Service")
+        pay = self.do(
+            "loan_payment",
+            **args,
+            installment=1,
+            partial="yes",
+            principal=400,
+            balance=1000,
+            interest=8,
+            new_rate="6",
+            new_months="2",
+            next_due="2024-02-01",
+            day="2024-01-12",
+        )
+        plan = schedule(self.c, args)
+        self.assertEqual([r["interest"] for r in plan["rows"]], [800, 300, 150])
+        second = self.do("loan_payment", **args, installment=2, day="2024-02-02")
+        cash = self.balance("1010")
+        newer = self.do(
+            "loan",
+            **self.loan_terms(
+                reference="Replacement",
+                amount="300",
+                replace=loan.pk,
+                day="2024-02-04",
+                first_due="2024-03-01",
+            ),
+        )
+        self.assertEqual((self.balance(loan.data["ledger"]), self.balance("1010")), (0, cash))
+        self.assertTrue(all(r.get("doc") for r in schedule(self.c, args)["rows"]))
+        with self.assertRaisesRegex(ValueError, "refinanced"):
+            self.reverse(second)
+        with self.assertRaisesRegex(ValueError, "refinanced"):
+            self.do("loan_payment", **args, installment=3)
+        self.reconcile()
+        self.reverse(newer)
+        self.reverse(second)
+        self.reverse(pay)
+        self.assertEqual(schedule(self.c, args)["rows"][0]["principal"], 33333)
+        self.reconcile()
+
+    def test_receipt_dispatch_and_three_way_match(self):
+        reviewer = User.objects.create_user("approver")
+        self.do("member", username="approver", role="Accountant")
+        p = self.do(
+            "product",
+            name="Tracked",
+            sku="serial",
+            unit="pc",
+            stock="yes",
+            tracking="serial",
+            taxable="yes",
+        )["id"]
+        for party in (self.supplier, self.customer):
+            order = self.do("order", party=party, lines=[dict(product=p, qty=2, price=100)])["id"]
+            execute(
+                reviewer,
+                self.c.pk,
+                dict(key=str(uuid4()), action="review", id=order, status="Approved"),
+            )
+            note = self.do("goods_note", id=order, memo="Physical", **{f"lot_{p}": "SN1,SN2"})
+            self.assertEqual((note.tax, note.moves.count()), (0, 2))
+            self.reconcile()
+            with self.assertRaisesRegex(ValueError, "goods note"):
+                self.do("fulfill", id=order)
+            args = dict(id=order, note=note.id, bill_vat=26, reference="V1")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                self.do("match_note", **args, bill_total=225)
+            doc = self.do("match_note", **args, bill_total=226)
+            self.assertFalse(doc.moves.exists())
+            self.assertEqual(self.balance("GRNI"), 0)
+            self.assertEqual(self.balance("SHIPPED"), 0)
+            with self.assertRaisesRegex(ValueError, "matched"):
+                self.reverse(note)
+            self.reconcile()
+        self.do("credit", against=doc.pk, product=p, qty=1, lot="SN1", memo="Return")
+        self.reconcile()
+
+    def test_branch_elimination_worksheet(self):
+        from .enterprise import combined
+
+        other = create_company(self.user, dict(name="Warehouse"))
+        self.do("sale", party=self.customer, lines=[dict(product=self.service, qty=1, price=100)])
+        result = combined(
+            self.user,
+            dict(
+                start=self.day,
+                end=self.day,
+                branches=[self.c.pk, other.pk],
+                eliminations="4000,5100,100,Branch sale",
+            ),
+        )
+        rows = {r["code"]: r for r in result["rows"]}
+        self.assertEqual(rows["4000"]["current"], 0)
+        self.assertEqual(self.balance("4000"), -10000)
+        self.assertEqual(sum(x["closing"] for x in rows.values()), 0)
+
     def test_packs_fifo_freight_promotion_and_holds(self):
         self.do(
             "product_policy",
@@ -158,6 +400,104 @@ class PostingTests(TestCase):
         self.assertEqual(self.balance("5300"), 12001 - latest.total)
         self.reconcile()
 
+    def test_opt_in_mail_queue(self):
+        from django.core import mail
+        from django.core.management import call_command
+
+        from .models import MailJob
+
+        address = "customer@example.org"
+        self.c.party_set.filter(pk=self.customer).update(contact=address)
+        inv = self.do(
+            "sale",
+            party=self.customer,
+            day=str(localdate() - timedelta(days=1)),
+            lines=[dict(product=self.service, price=100, qty=1)],
+        )
+        with self.settings(MAIL_ENABLED=False), self.assertRaises(ValueError):
+            self.do("mail_invoice", id=inv.pk, recipient=address)
+        with self.settings(
+            MAIL_ENABLED=True,
+            EMAIL_HOST="test",
+            EMAIL_HOST_USER="test",
+            EMAIL_HOST_PASSWORD="test",
+            DEFAULT_FROM_EMAIL="test@example.org",
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        ):
+            with self.assertRaises(ValueError):
+                self.do("mail_invoice", id=inv.pk, recipient="wrong@example.org")
+            self.do("mail_invoice", id=inv.pk, recipient=address)
+            self.do("mail_reminders", party=self.customer, enabled="yes", recipient=address)
+            call_command("process_mail")
+            self.assertFalse(mail.outbox)
+            for _ in range(2):
+                call_command("process_mail", send=True, reminders=True)
+            self.assertEqual(len(mail.outbox), 2)
+            self.assertEqual(mail.outbox[0].to, [address])
+            self.assertIn("Filing", mail.outbox[0].body)
+            self.assertIn(inv.number, mail.outbox[1].body)
+            self.assertEqual(MailJob.objects.filter(state="accepted").count(), 2)
+            self.do("mail_invoice", id=inv.pk, recipient=address)
+            self.reverse(inv)
+            call_command("process_mail", send=True)
+            self.assertEqual(MailJob.objects.last().state, "cancelled")
+            self.assertEqual(len(mail.outbox), 2)
+
+    def test_new_ip_alert(self):
+        from .models import MailJob
+
+        self.user.set_password("Login-alert-test-427")
+        self.user.save()
+        with self.settings(MAIL_ENABLED=True, SECURITY_MAIL="security@example.org"):
+            for ip in ("127.0.0.1", "127.0.0.1", "127.0.0.2"):
+                resp = Client().post(
+                    "/api/",
+                    dict(
+                        action="login", username=self.user.username, password="Login-alert-test-427"
+                    ),
+                    content_type="application/json",
+                    REMOTE_ADDR=ip,
+                )
+                self.assertEqual(resp.status_code, 200)
+        self.assertEqual(MailJob.objects.filter(kind="login").count(), 2)
+
+    def test_fiscal_worksheets(self):
+        from .views import dates
+        from .worksheets import worksheet
+
+        year = dates()["fyLabel"][:4]
+        asset = self.do("asset", amount=1200, life=12, memo="Equipment")
+        data = dict(method="pools", year=year, pools="A,100,10,50")
+        self.assertEqual(worksheet(self.c, data)["unassigned"][0]["asset"], asset.number)
+        data.update(assets=f"{asset.number},A")
+        row = worksheet(self.c, data)["rows"][0]
+        self.assertEqual((row["basis"], row["depreciation"], row["closing"]), (70000, 7000, 123000))
+        disposal = self.do("disposal", asset=asset.id, amount=200)
+        self.assertEqual(worksheet(self.c, data)["rows"][0]["closing"], 105000)
+        self.reverse(disposal)
+        self.assertEqual(worksheet(self.c, data)["rows"][0], row)
+        with self.assertRaises(ValueError):
+            worksheet(self.c, dict(data, assets=f"{asset.number},A\n{asset.number},A"))
+        self.do("employee", code="E", name="Test", department="Sales", salary=10000)
+        self.do(
+            "tax_policy", effective=self.day, name="Annual", category="Salary", bands="5000,1\n*,10"
+        )
+        pay = self.do(
+            "payroll",
+            amount=10000,
+            employee=self.c.employee_set.get().pk,
+            period=self.day[:7],
+            tds=250,
+        )
+        data = dict(
+            method="salary", year=year, policy=self.c.taxpolicy_set.get().pk, deductions="E,1000"
+        )
+        report = worksheet(self.c, data)
+        self.assertEqual(report["rows"][0]["difference"], 20000)
+        self.assertEqual(list(report["months"].values()), [[1000000, 25000]])
+        self.reverse(pay)
+        self.assertEqual(worksheet(self.c, data)["rows"], [])
+
     def test_employee_advance_and_tax_rules(self):
         self.do("employee", code="E", name="Test", department="Sales", salary=10000)
         employee = self.c.employee_set.get().pk
@@ -232,6 +572,27 @@ class PostingTests(TestCase):
         with self.assertRaisesRegex(ValueError, "limited"):
             act(author, "expense", account="5300", amount=1, day=self.day)
         req = act(author, "request_goods", product=self.item, qty=3)
+        self.client.force_login(author)
+
+        def read(action, **kwargs):
+            return self.client.post(
+                "/api/",
+                dict(action=action, cid=self.c.pk, **kwargs),
+                content_type="application/json",
+            )
+
+        state = read("state").json()
+        self.assertNotIn("docs", state)
+        self.assertNotIn("company", state)
+        self.assertEqual(state["requestDesk"]["requests"][0]["id"], req["id"])
+        self.assertEqual(read("portfolio", start=self.day, end=self.day).json()["rows"], [])
+        self.assertEqual(
+            read("combined", start=self.day, end=self.day, branches=[self.c.pk]).status_code, 400
+        )
+        self.assertEqual(read("fiscal_worksheet").status_code, 400)
+        self.assertEqual(
+            self.client.get(f"/api/v1/companies/{self.c.pk}/vouchers/?format=xlsx").status_code, 404
+        )
         act(reviewer, "decide", id=req["id"], status="Approved")
         with self.assertRaises(ValueError):
             act(reviewer, "decide", id=req["id"], status="Approved")
@@ -1644,6 +2005,18 @@ class PostingTests(TestCase):
         self.c.statement_set.filter(pk=ids[0]).update(amount=-100)
         with self.assertRaises(CommandError):
             self.reconcile()
+
+    def test_statement_split_columns(self):
+        header = "date,reference,debit,credit\n"
+        lines = f"{self.day},OUT,2.50,\n{self.day},IN,0,25"
+        for bad in ["1,2", "0,0", "-1,", "1"]:
+            with self.assertRaises(ValueError):
+                self.do("statement", csv=header + lines + f"\n{self.day},BAD,{bad}")
+            self.assertFalse(self.c.statement_set.exists())
+        self.do("statement", csv=header + lines)
+        self.assertEqual(
+            dict(self.c.statement_set.values_list("reference", "amount")), {"OUT": -250, "IN": 2500}
+        )
 
     def test_bank_statement(self):
         expense = self.do("expense", account="5300", memo="Rent", amount=500)

@@ -2,7 +2,7 @@
 
 **Decision — suitable for supervised staging with synthetic data. Commercial go-live is pending.** See [the full checklist](roadmap.md) for what is included and what remains.
 
-The [Control desk guide](control-desk.md) covers changes through migration 0016. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
+The [operating guide](closing.md) covers migration 0017, new financial controls and optional mail delivery. A fresh Compose rehearsal applied all migrations through 0017 to PostgreSQL 17. Both health checks passed and the packaged image contained the worksheet script. Deployment checks retained the two opt-in HSTS warnings. The mail tests use an in-memory backend. Live SMTP credentials and customer recipients were not used. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
 
 ## What was exercised
 
@@ -12,7 +12,7 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 92 tests per database engine on SQLite and PostgreSQL, including six Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
+| Functional tests | 105 tests per database engine on SQLite and PostgreSQL, including seven Chromium workflows and benchmarks for 10,000 vouchers and 5,000 contacts. See the [accounting review](accounting-review.md). |
 | Term loans | Exercised fixed-payment and equal-principal schedules, date rounding, zero rates, controlled ledgers, concurrent settlement, reversals, isolation and projected cash flow. The browser also verifies that bank match confirmations are excluded from saved drafts. |
 | Migration and treasury | Tested conversion of synthetic Excel and Tally contact XML, preview, approval, rollback, retry, opening offsets, asset disposal, tax carry-forward, grouped matching, finance reports and mobile cutover. Real vendor exports need separate verification. |
 | Account books | Tested account isolation, running balances spanning pages, multiple banks, clearance by date, inclusive tax and notes, rate dates, fractional delivery rounding, write-offs and withholding recovery. The demo day book balanced and the VAT reconciliation difference was zero. |
@@ -20,7 +20,7 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 | Frontend | Tested opening journal validation, SKU entry, salary selection, treasury, schedules, credit limits, statements and reconciliation. Checked a 390 px mobile viewport for horizontal page overflow and compressed tabs. |
 | Abrupt interruption | The test killed an isolated Chromium process after a confirmed server save. A new browser with empty storage signed back in and resumed the same page and expense. |
 | Lost response | The server committed the expense and the browser received a network failure. Reload confirmed the existing voucher and exactly one database posting. |
-| Concurrent writes | Four independent workers tested unique numbering, competing settlement, retries with a shared key, credit limits, POS payment references and schedule posting on both database engines. |
+| Concurrent writes | Four independent workers tested unique numbering, competing settlement, retries with a shared key, credit limits, POS payment references schedule posting and competing provisions on both database engines. |
 | Reconciliation | The upgraded demo reconciled 214 documents. A separate PostgreSQL backup with a sample voucher was restored and reconciled. |
 | Privacy and access | Tested viewer restrictions, membership boundaries, evidence downloads, MFA replay rejection, throttling, approval separation, draft isolation and discard. |
 | VPS tooling | A non-root Gunicorn service and PostgreSQL started under Docker Compose. Verified the database health route and static files. Caddy accepted the configuration, and the local backup script produced an archive. |
@@ -39,8 +39,8 @@ The Compose configuration specifies 512 MiB per service. This cloud Docker daemo
 ## Release risks and boundaries
 
 - **Statutory compliance.** The 13% example VAT rate is configurable. Users supply TDS amounts or a rate and applicable base. Payroll contributions use supplied rates. Statutory salary tax and eligibility require manual review. A printed voucher has no implied tax authority approval. No external tax service was contacted.
-- **Financial controls.** The period snapshot captures balanced ledger totals. Fiscal closing transfers unclosed nominal balances to retained earnings. Accountant validation, statutory appropriations and consolidation eliminations remain open. Owners can change the purchase-order and manual journal policies. The application audit trail can be changed by a database administrator.
-- **Privacy.** All company members can see financial entries, including salary expense amounts. Owners have access to individual employee data. Use a dedicated, private instance and train users to avoid personal data in unrestricted memos. MFA enrollment is optional by default and can be required on the server. Untrusted attachments require malware scanning before use.
+- **Financial controls.** The period snapshot captures balanced ledger totals. Fiscal closing transfers unclosed nominal balances to retained earnings. Accountant validation, statutory appropriations and automatic intercompany matching remain open. Owners can change the purchase-order and manual journal policies. The application audit trail can be changed by a database administrator.
+- **Privacy.** Unrestricted company members can see financial entries, including salary expense amounts. Owners have access to individual employee data. Use a dedicated, private instance and train users to avoid personal data in unrestricted memos. MFA enrollment is optional by default and can be required on the server. Untrusted attachments require malware scanning before use.
 - **Recovery.** Wait for the save confirmation. Encryption protects stored drafts, not compromised devices or authenticated sessions. A private key backup is essential. Unsaved keystrokes, simultaneous edits in multiple tabs, physical disk failure and a disaster recovery event have different recovery guarantees.
 - **Operations.** No live domain, production TLS certificate, off-site repository, alerting service or VPS was configured. The systemd schedule parsed, but this cloud environment lacks a system Docker service for exercising the timer. Test it on the actual host. HSTS subdomain and preload warnings remain intentional until the deployment domain is reviewed.
 - **Scope.** This is an application-level review and local verification. Independent penetration testing, legal and accounting review, recovery drills at customer scale and enterprise acceptance are outstanding. External tax submission is outside this release.

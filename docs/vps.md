@@ -82,11 +82,11 @@ Schedule downtime for incompatible changes. Record the deployed source revision,
 
 ## Control desk deployment
 
-Use migrations through 0016. Ensure `deploy/init.sql` is readable inside the PostgreSQL container (0644 for that SQL file). Keep `.env` at 0600. The database health check connects with the application role. A server with a missing role or an unreadable initialization script should fail the check. If initialization fails, inspect logs and repair the role and ownership with the database administrator before retrying. Preserve any existing database volume.
+Use migrations through 0017. During an upgrade pause maintenance and mail timers before stopping writes. Keep mail disabled on restored test copies. Check the queue against provider logs before enabling mail after a production recovery. Ensure `deploy/init.sql` is readable inside the PostgreSQL container (0644 for that SQL file). Keep `.env` at 0600. The database health check connects with the application role. A server with a missing role or an unreadable initialization script should fail the check. If initialization fails, inspect logs and repair the role and ownership with the database administrator before retrying. Preserve any existing database volume.
 
 `KHATA_IDLE_MINUTES` defaults to 30 and accepts 1 through 480. A device is checked on authenticated requests. Require MFA on all dedicated logins, including portal users, after verifying enrollment and recovery.
 
-To enable daily due postings and integrity checks on a Linux systemd host with the repository in /opt/khata, verify the Docker binary path in the service first. Review every schedule flagged Auto before starting the service. Its first run can post overdue installments immediately.
+To enable daily due postings and integrity checks on a Linux systemd host with the repository in /opt/khata, verify the Docker binary path in the service first. Review every schedule flagged Auto and the company interest policies before starting the service. See [the operating guide](closing.md) for the optional SMTP settings, mail timer and restore precautions. Replace installed systemd units when upgrading. Its first run can post overdue installments immediately.
 
 ```sh
 sudo install -m 644 deploy/khata-maintenance.service deploy/khata-maintenance.timer /etc/systemd/system/

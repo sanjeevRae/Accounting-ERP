@@ -2,6 +2,17 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Closing and order workflows
+
+See [the operating guide](closing.md) for calculation assumptions and limitations.
+
+- [x] Review and post overdue interest, debt allowances and FX differences. Add optional daily customer interest and collections.
+- [x] Record partial loan prepayments, revised repayment terms and principal refinancing. Support NPR invoice rounding and balanced elimination worksheets.
+- [x] Add BS fiscal-year salary reconciliation and tax pool worksheets with user-entered rates.
+- [x] Separate receipt and dispatch from invoicing, check purchase totals and VAT, and support partial reservations.
+- [x] Limit requisition-only accounts to item lookup and their own requests. Add a queued mail worker, opt-in reminders, invoice copies and new-IP alerts.
+- [x] Import bank CSV files with signed amounts or separate debit and credit columns.
+
 ## Control desk update
 
 See [Control desk](control-desk.md) for role boundaries, calculation bases and setup instructions.
@@ -45,7 +56,7 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 - [x] Map Excel and delimited exports, convert a subset of Tally contact XML, verify supporting balances, apply reviewer policy and post an atomic opening with receipt.
 - [x] Match multiple same-day bank statement lines and ledger entries, classify cash movements and show a 13-week due-date forecast.
 - [x] Track fixed-rate loans individually, preview EMI and equal-principal schedules, split payments into interest and principal and forecast upcoming installments.
-- [ ] Support variable-rate loans, partial prepayment, partial settlement, interest accruals and refinancing.
+- [ ] Support indexed floating-rate loans, partial arrears settlements and accrued borrowing costs.
 
 ## Implemented in the pilot
 
@@ -75,8 +86,8 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 
 ### Extended workflows
 
-- [ ] Independent pre-invoice dispatch and receipt, credit overrides, tracked counts and manufacturing, GS1 labels and three-way purchase matching.
-- [ ] Intercompany transactions and eliminations, separate foreign currency ledgers, period-end FX revaluation, bank feeds and cross-date or mixed-direction settlement batches.
+- [ ] Multiple pending receipts per order, credit overrides, tracked counts and manufacturing, GS1 labels and supplier invoice line import.
+- [ ] Automated intercompany transactions and matching, separate foreign currency ledgers, bank feeds and cross-date or mixed-direction settlement batches.
 - [ ] Leave accrual and statutory payroll, fixed-asset tax books, approval thresholds and configurable approval chains.
 - [ ] Production planning, automatic labor absorption, offline cold start, and physical printer and scanner validation.
 - [ ] Advanced CRM activities, documents and OCR, project budgets and time tracking, integrations and scenario forecasting. AI and IRD submission remain excluded.
@@ -98,11 +109,11 @@ The pilot delivers selected workflows across the requested modules. These accept
 
 | Area | What still needs to be delivered or verified |
 | --- | --- |
-| Billing | Live QR collection, provider confirmation, automated email delivery, flexible page design, more than two tenders and offline cold start with device conflict handling |
-| Ledger | Custom posting templates beyond journal series, formal accruals for interest, provisions and FX, cash rounding rules, consolidation eliminations and cross-branch trading |
-| Nepal and HR | Accountant review of tax and contribution rules, statutory caps, annual payroll reconciliation, tax depreciation pools, return forms, full bilingual layouts, BS payroll periods and leave accrual |
-| Stock | Tracked opening imports and production, pre-invoice dispatch and receipt, partial reservation fulfillment, date-specific lots within a single purchase line and three-way matching |
-| Banking | Bank-specific cheque forms and feeds, live wallet APIs, partial loan prepayment, refinancing, floating rates, automated collections and credit scoring |
+| Billing | Live QR collection, provider confirmation, live email delivery verification, flexible page design, more than two tenders and offline cold start with device conflict handling |
+| Ledger | Custom posting templates beyond journal series, automatic group consolidation, persistent elimination history and cross-branch trading |
+| Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts, BS payroll periods and leave accrual |
+| Stock | Tracked opening imports and production, multiple concurrent shipments per order and date-specific lots within a single purchase line |
+| Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |
 | Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and opening batch rollback |
 | Analysis | Cost classification beyond COGS for break-even, operating-only cash burn and comparisons across heterogeneous charts |
-| Security | Department-level data isolation, external login alerts, production monitoring, off-site and point-in-time recovery, failover, independent security and capacity reviews |
+| Security | Department-level ledger isolation, live login alert verification, production monitoring, off-site and point-in-time recovery, failover, independent security and capacity reviews |

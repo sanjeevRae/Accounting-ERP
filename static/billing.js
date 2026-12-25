@@ -462,7 +462,11 @@ function billingDetail(d) {
   const payments = (d.data.tenders || [])
     .map((t) => esc(t.name) + " · NPR " + fmt(t.amount))
     .join("<br>");
-  const margin = d.total - d.tax + sum(d.moves, (m) => m.value);
+  const margin =
+    d.total -
+    d.tax -
+    (d.data.rounding || 0) +
+    sum(S.d[d.data.note]?.moves || d.moves, (m) => m.value);
   return (
     (payments
       ? "<p>" + payments + " " + esc(d.data.payment_ref) + "</p>"
@@ -554,11 +558,15 @@ async function printBill(id) {
       )
       .join("") +
     "<hr>" +
-    pair(d.data.bilingual ? "Net · खुद रकम" : "Net", fmt(d.total - d.tax)) +
+    pair(
+      d.data.bilingual ? "Net · खुद रकम" : "Net",
+      fmt(d.total - d.tax - (d.data.rounding || 0)),
+    ) +
     pair(
       (d.data.bilingual ? "VAT · मू.अ.कर " : "VAT ") + d.data.vat / 100 + "%",
       fmt(d.tax),
     ) +
+    (d.data.rounding ? pair("Rounding", fmt(d.data.rounding)) : "") +
     pair(d.data.bilingual ? "Total NPR · जम्मा" : "Total NPR", fmt(d.total)) +
     (d.data.tenders || [])
       .map((t) => pair(esc(t.name), fmt(t.amount)))

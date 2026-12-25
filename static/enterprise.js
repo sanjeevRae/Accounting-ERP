@@ -1,5 +1,10 @@
 "use strict";
 const controlForms = {
+  mail_invoice: "Email invoice copy",
+  mail_reminders: "Weekly reminders",
+  valuation: "Post adjustment",
+  interest_receipt: "Collect interest",
+  interest_policy: "Automatic interest",
   reserve: "Reserve stock",
   release_stock: "Release reservation",
   wip_start: "Start production job",
@@ -22,12 +27,16 @@ const controlForms = {
   bounce: "Dishonoured cheque",
 };
 Object.assign(kinds, {
+  accrual: "Closing adjustment",
+  interest_receipt: "Interest receipt",
   scrap: "Stock loss",
   staff_advance: "Employee advance",
   wip_start: "Production started",
   wip_finish: "Production finished",
 });
 Object.assign(glyphs, {
+  accrual: "book-open",
+  interest_receipt: "receipt",
   scrap: "trash-2",
   staff_advance: "users",
   wip_start: "factory",
@@ -94,6 +103,81 @@ function controlForm(kind, id) {
   let body = "",
     submit = "Save";
   switch (kind) {
+    case "mail_invoice": {
+      const d = S.d[id],
+        address = S.p[d.party].contact;
+      body =
+        key +
+        hidden("recipient", address) +
+        note(
+          "Queue an itemized text copy of " +
+            d.number +
+            " to " +
+            address +
+            "? Confirm this is the approved billing address.",
+        );
+      submit = "Queue email";
+      break;
+    }
+    case "mail_reminders": {
+      const p = S.p[id],
+        active = S.preferences.reminders?.[id];
+      body =
+        hidden("party", id) +
+        hidden("recipient", p.contact) +
+        hidden("enabled", active ? "no" : "yes") +
+        note(
+          active
+            ? "Stop weekly payment reminders for " + p.name + "?"
+            : "Confirm customer consent and the address " +
+                p.contact +
+                " for " +
+                p.name +
+                ". A weekly summary will include unpaid invoice numbers, due dates and amounts.",
+        );
+      submit = active ? "Disable reminders" : "Enable reminders";
+      break;
+    }
+    case "valuation":
+      return adjustmentForm();
+    case "interest_receipt":
+      body =
+        todayField() +
+        cashField() +
+        select(
+          "party",
+          "Customer",
+          S.parties
+            .filter((p) => p.kind === "customer")
+            .map((p) => [p.id, p.name]),
+        ) +
+        amountField() +
+        memoField(false);
+      submit = "Post receipt";
+      break;
+    case "interest_policy": {
+      const rule = S.preferences.automatic_interest;
+      body =
+        select(
+          "enabled",
+          "Daily interest on all overdue sales",
+          yn,
+          rule ? "yes" : "no",
+          "",
+        ) +
+        input("start", "First chargeable day", rule?.start || S.today, "date") +
+        input(
+          "rate",
+          "Annual interest %",
+          rule?.rate || 0,
+          "number",
+          "max=100",
+        ) +
+        note(
+          "Only enable with agreed customer terms. The daily maintenance job accrues through yesterday using opening balances and ACT/365. It never sends a bill.",
+        );
+      break;
+    }
     case "product_policy":
       body =
         hidden("product", id) +
@@ -200,7 +284,20 @@ function controlForm(kind, id) {
         amountField();
       break;
     case "request_goods":
-      body = itemField("product", "Item", true) + qtyField() + memoField(false);
+      body =
+        (S.requestDesk
+          ? hidden("cid", S.requestDesk.cid) +
+            select(
+              "product",
+              "Item",
+              S.requestDesk.items.map((p) => [
+                p.id,
+                p.sku + " · " + p.name + " (" + p.unit + ")",
+              ]),
+            )
+          : itemField("product", "Item", true)) +
+        qtyField() +
+        memoField(false);
       submit = "Submit for review";
       break;
     case "decide": {
@@ -280,7 +377,7 @@ function controlForm(kind, id) {
           ["no", "Standard accountant"],
         ]) +
         note(
-          "This changes write access. The account retains existing book visibility.",
+          "Requests only restricts the account to item lookup and its own requisitions. Company ledgers and vouchers are hidden.",
         );
       break;
     case "portal":
@@ -379,7 +476,7 @@ function controlsView() {
       "Branches",
       "Planning",
       "Access",
-      ...(owner ? ["Staff", "Policies"] : []),
+      ...(owner ? ["Closing", "Tax review", "Mail", "Staff", "Policies"] : []),
     ];
   if (!tabs.includes(tab)) tab = tabs[0];
   let actions = "",
@@ -479,6 +576,61 @@ function controlsView() {
           : "",
       ]),
     );
+  } else if (tab === "Mail") {
+    caption = S.mailEnabled
+      ? "Review customer consent before enabling reminders. Accepted means the mail server accepted the message."
+      : "Email delivery is disabled. Configure authenticated SMTP and the mail timer on the server to enable it.";
+    body = table(
+      ["Customer", "Contact", "Weekly reminders", ""],
+      S.parties
+        .filter((p) => p.kind === "customer")
+        .map((p) => [
+          "",
+          esc(p.name),
+          esc(p.contact),
+          S.preferences.reminders?.[p.id] ? "Enabled" : "Off",
+          S.mailEnabled || S.preferences.reminders?.[p.id]
+            ? ctl("mail_reminders", p.id)
+            : "",
+        ]),
+    );
+    if (S.mailEnabled)
+      body +=
+        title("Latest mail jobs") +
+        table(
+          ["Job", "Customer", "Type", "Invoice", "Status"],
+          S.mailJobs.map((j) => [
+            "",
+            j.id,
+            esc(S.p[j.party_id].name),
+            esc(j.kind),
+            esc(j.invoice__number || "—"),
+            esc(j.state),
+          ]),
+        );
+  } else if (tab === "Tax review") {
+    caption =
+      "BS fiscal year worksheets · local calculations only. Confirm allowances and pool rates with your accountant.";
+    body = worksheetPanel();
+  } else if (tab === "Closing") {
+    const policy = S.preferences.automatic_interest;
+    caption = policy
+      ? "Automatic interest · " +
+        esc(policy.rate) +
+        "% from " +
+        esc(policy.start)
+      : "Automatic interest is off. Preview accruals and valuation entries before posting.";
+    actions =
+      ctl("valuation") + ctl("interest_policy") + ctl("interest_receipt");
+    body =
+      bookMetrics([
+        ["Accrued interest", glBalance("INTREC") || 0],
+        ["Allowance", -(glBalance("ALLOW") || 0)],
+        ["Unrealized FX", (glBalance("FXAR") || 0) + (glBalance("FXAP") || 0)],
+      ]) +
+      documents(
+        S.docs.filter((d) => ["accrual", "interest_receipt"].includes(d.kind)),
+      );
   } else if (tab === "Branches") {
     caption =
       "Combine branch companies with matching charts in NPR. Review intercompany eliminations separately.";
@@ -496,6 +648,7 @@ function controlsView() {
             "</label>",
         )
         .join("") +
+      '<label class="full">Current period eliminations · optional, one per line<textarea name="eliminations" rows="3" placeholder="Debit code,Credit code,NPR,Reason"></textarea></label>' +
       button("Compare periods", "combine", "chart-column", "primary") +
       '</div><div id="combined"></div>';
   } else if (tab === "Planning") {
@@ -719,7 +872,8 @@ function estimates() {
       totals.set(
         author,
         (totals.get(author) || 0) +
-          (d.total - d.tax) * (d.kind === "credit" ? -1 : 1),
+          (d.total - d.tax - (d.data.rounding || 0)) *
+            (d.kind === "credit" ? -1 : 1),
       );
     }
   $("#estimates").innerHTML =
@@ -753,6 +907,7 @@ async function compareBranches() {
   const container = $("#combined");
   const data = await api({
     action: "combined",
+    eliminations: $(".planning [name=eliminations]").value,
     start,
     end,
     branches: $$("[data-branch]:checked").map((x) => Number(x.dataset.branch)),
@@ -813,22 +968,52 @@ async function compareBranches() {
     ) +
     '<div class="bar">Signed ledger amounts · credits negative · period columns exclude year-end transfers</div>' +
     table(
-      ["Code", "Account", "Class", "Previous", "Period", "Closing"],
+      [
+        "Code",
+        "Account",
+        "Class",
+        "Previous · before eliminations",
+        "Elimination",
+        "Period",
+        "Closing",
+      ],
       data.rows.map((r) => [
         "",
         esc(r.code),
         esc(r.name),
         esc(r.kind),
         money(r.prior),
+        money(r.eliminated || 0),
         money(r.current),
         money(r.closing),
       ]),
-    );
+    ) +
+    (data.eliminations.length
+      ? table(
+          ["Debit", "Credit", "Amount", "Reason"],
+          data.eliminations.map((e) => [
+            "",
+            esc(e.debit),
+            esc(e.credit),
+            money(e.amount),
+            esc(e.memo),
+          ]),
+        )
+      : "");
 }
 function documentTools(d) {
-  let out = "";
+  let out = d.kind === "accrual" ? adjustmentDetail(d.data) : "";
+  if (d.data.held_qty)
+    out +=
+      "<p>Reservation #" +
+      d.data.reservation +
+      " · " +
+      d.data.held_qty / 1000 +
+      " base units filled</p>";
   if (["sale", "purchase", "pos"].includes(d.kind) && d.party && !d.reversed) {
     const email = S.p[d.party].contact;
+    if (S.mailEnabled && d.kind === "sale" && d.data.lines?.length)
+      out += ctl("mail_invoice", d.id);
     if (/^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$/.test(email)) {
       const subject =
         (d.kind === "sale" && d.balance && d.due < S.today
@@ -859,6 +1044,40 @@ function documentTools(d) {
         '">Draft email</a> ';
     }
   }
+  if (d.data.note)
+    out += button(
+      "Goods note · " + S.d[d.data.note].number,
+      "doc:" + d.data.note,
+    );
+  if (d.data.order_lines)
+    out +=
+      "<p>Order #" +
+      d.data.dispatch_order +
+      " · " +
+      esc(d.data.warehouse) +
+      " · Invoice pending at movement date</p>" +
+      table(
+        ["SKU", "Item", "Batch / serial", "Quantity"],
+        d.data.order_lines.map((l) => [
+          "",
+          esc(S.i[l.product].sku),
+          esc(l.name),
+          esc(l.lot),
+          billedUnits(l),
+        ]),
+      );
+  if (d.data.replaces)
+    out +=
+      "<p>Refinanced " +
+      esc(S.d[d.data.replaces].number) +
+      " · principal transferred without cash</p>";
+  if (d.data.recast)
+    out +=
+      "<p>Revised schedule · " +
+      d.data.recast.months +
+      " months at " +
+      d.data.recast.annual_rate / 100 +
+      "%</p>";
   if (d.data.reason) out += "<p>" + esc(d.data.reason) + "</p>";
   if (d.data.policy_name)
     out += "<p>Tax rule · " + esc(d.data.policy_name) + "</p>";
@@ -910,6 +1129,10 @@ function journalRows(entries) {
   checkpoints.capture();
 }
 function controlAction(key, arg) {
+  if (key === "fiscalReview") {
+    loadWorksheet(arg).catch((e) => toast(e.message));
+    return true;
+  }
   switch (key) {
     case "pinLedger":
       pinned = pinned.includes(account)
@@ -1034,3 +1257,187 @@ document.addEventListener("keydown", (e) => {
     checkpoints.open(kind);
   }
 });
+
+const adjustmentMethods = {
+  late: "Accrue overdue customer interest",
+  provision: "Set doubtful debts allowance",
+  fx_sale: "Revalue receivables",
+  fx_purchase: "Revalue payables",
+};
+function closingRates(form) {
+  return Object.fromEntries(
+    [...form.querySelectorAll("[data-spot]")].map((el) => [
+      el.dataset.spot,
+      el.value,
+    ]),
+  );
+}
+function adjustmentDetail(p) {
+  return (
+    "<p>" +
+    esc(adjustmentMethods[p.method]) +
+    " · " +
+    esc(p.day) +
+    (p.method === "late" ? " from " + esc(p.start) : "") +
+    (p.rate ? " · " + p.rate / 100 + "%" : "") +
+    "</p>" +
+    bookMetrics([
+      ["Previous", p.previous],
+      ["Target", p.target],
+      ["Change", p.change],
+    ]) +
+    (p.change
+      ? "<p>Debit " +
+        esc(p.debit) +
+        " · Credit " +
+        esc(p.credit) +
+        " · NPR " +
+        fmt(Math.abs(p.change)) +
+        "</p>"
+      : "<p>Already at target.</p>") +
+    table(
+      ["Voucher", "Closing balance", "Due / rate", "Amount"],
+      p.rows.map((r) => [
+        "",
+        esc(r.number),
+        money(r.balance),
+        r.currency ? esc(r.currency) + " × " + r.spot / 1e6 : r.due,
+        money(r.value),
+      ]),
+    )
+  );
+}
+function adjustmentForm() {
+  const codes = [
+    ...new Set(
+      S.docs
+        .filter((d) => ["purchase", "sale"].includes(d.kind))
+        .map((d) => d.data.currency)
+        .filter((c) => c && c !== "NPR"),
+    ),
+  ];
+  const last = S.docs.find(
+    (d) => !d.reversed && d.kind === "accrual" && d.data.method === "late",
+  );
+  financeDialog(
+    "valuation",
+    select(
+      "method",
+      "Adjustment",
+      Object.entries(adjustmentMethods),
+      "late",
+      "",
+    ) +
+      todayField("day", "Through date") +
+      input(
+        "start",
+        "First interest day",
+        last ? shift(last.day, 1) : S.fy,
+        "date",
+      ) +
+      input("rate", "Annual interest %", 0, "number", "max=100") +
+      codes
+        .map((c) =>
+          input(
+            "fx" + c,
+            "Closing NPR per " + esc(c),
+            "",
+            "text",
+            'data-spot="' + esc(c) + '" inputmode="decimal"',
+            true,
+          ),
+        )
+        .join("") +
+      input("memo", "Reason", "", "text", "maxlength=250") +
+      hidden("token", "") +
+      '<p id="adjustNote" class="full"></p>' +
+      button("Preview adjustment", "previewAdjustment", "calculator") +
+      '<div class="full" id="adjustPreview"></div>',
+    "Post adjustment",
+    true,
+  );
+  const f = modal.querySelector("form"),
+    submit = f.querySelector("button.primary"),
+    error = f.querySelector(".error");
+  let version = 0;
+  const reset = () => {
+    version++;
+    submit.disabled = true;
+    f.elements.token.value = "";
+    $("#adjustPreview").replaceChildren();
+    error.textContent = "";
+    const method = f.elements.method.value,
+      fx = method.startsWith("fx_");
+    for (const input of [
+      f.elements.start,
+      f.elements.rate,
+      ...f.querySelectorAll("[data-spot]"),
+    ]) {
+      const hide =
+        input.name === "start"
+          ? method !== "late"
+          : input.name === "rate"
+            ? fx
+            : !fx;
+      input.disabled = hide;
+      input.closest("label").hidden = hide;
+    }
+    f.elements.rate.closest("label").firstChild.textContent =
+      method === "late" ? "Annual interest %" : "Allowance %";
+    $("#adjustNote").textContent =
+      method === "late"
+        ? "ACT/365 from the first chargeable day through the selected date. Partial settlements reduce the next day's balance."
+        : fx
+          ? "Enter closing rates for each open currency. Rerun after settlement to release the valuation balance."
+          : "Percentage of overdue receivables. Enter zero to release the allowance.";
+  };
+  reset();
+  f.addEventListener("input", reset);
+  f.querySelector("[data-go=previewAdjustment]").onclick = async (e) => {
+    e.stopPropagation();
+    const rev = ++version;
+    try {
+      const plan = await api({
+        ...Object.fromEntries(new FormData(f)),
+        action: "valuation_preview",
+        rates: closingRates(f),
+      });
+      if (!f.isConnected || version !== rev) return;
+      $("#adjustPreview").innerHTML = adjustmentDetail(plan);
+      f.elements.token.value = plan.token;
+      submit.disabled = !plan.change;
+    } catch (err) {
+      if (version === rev) error.textContent = err.message;
+    }
+  };
+}
+
+function requestDesk() {
+  const d = S.requestDesk;
+  $("#app").innerHTML =
+    '<section class="portal">' +
+    heading(
+      "Purchase requests",
+      esc(d.name) + " · " + esc(d.department),
+      ctl("request_goods") + button("Sign out", "logout"),
+    ) +
+    S.companies
+      .filter((c) => c.id !== d.cid)
+      .map((c) => button(esc(c.name), "switch:" + c.id))
+      .join("") +
+    '<article class="sheet">' +
+    table(
+      ["No.", "Item", "Quantity", "Reason", "Status", "Decision"],
+      d.requests.map((r) => [
+        "",
+        r.id,
+        esc(r.details.name),
+        r.details.qty / 1000,
+        esc(r.details.memo),
+        badge(r.status),
+        esc(r.decision),
+      ]),
+    ) +
+    "</article></section>";
+  icons();
+}

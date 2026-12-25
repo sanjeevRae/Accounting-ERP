@@ -26,6 +26,12 @@ class Membership(models.Model):
         unique_together = ("company", "user")
 
 
+def book_memberships(user):
+    return user.membership_set.filter(
+        Q(access__requests_only__isnull=True) | Q(access__requests_only=False)
+    )
+
+
 class Owned(models.Model):
     company = models.ForeignKey(Company, on_delete=models.PROTECT)
 
@@ -444,3 +450,17 @@ class Series(Owned):
 
     class Meta:
         unique_together = (("company", "name"), ("company", "prefix"))
+
+
+class MailJob(models.Model):
+    """Store references only. Read balances and permissions again at dispatch."""
+
+    key = models.CharField(max_length=120, unique=True)
+    created = models.DateTimeField(auto_now_add=True)
+    kind = models.CharField(max_length=16)
+    state = models.CharField(max_length=16, default="queued", db_index=True)
+    recipient = models.EmailField()
+    party = models.ForeignKey(Party, on_delete=models.PROTECT, null=True)
+    invoice = models.ForeignKey(Document, on_delete=models.PROTECT, null=True)
+    attempt = models.ForeignKey(AccessAttempt, on_delete=models.CASCADE, null=True)
+    author = models.ForeignKey(User, on_delete=models.PROTECT, null=True)

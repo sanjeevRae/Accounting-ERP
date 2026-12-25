@@ -17,7 +17,7 @@ from django.views.decorators.http import require_POST
 
 from .checkpoint import available, checkpoint, scope
 from .engine import create_company, execute, field, require
-from .models import Evidence
+from .models import Evidence, book_memberships
 from .security import authorized, enrollment, sign_in
 
 
@@ -27,7 +27,9 @@ def logo(request, pk):
 
     if not authorized(request):
         raise Http404
-    layout = BillLayout.objects.filter(pk=pk, company__membership__user=request.user).first()
+    layout = BillLayout.objects.filter(
+        pk=pk, company_id__in=book_memberships(request.user).values("company_id")
+    ).first()
     if not layout or not layout.logo:
         raise Http404
     return FileResponse(BytesIO(layout.logo), content_type="image/png")
@@ -38,7 +40,9 @@ def evidence(request, pk):
     if not authorized(request):
         raise Http404
     file = (
-        Evidence.objects.filter(pk=pk, company__membership__user=request.user)
+        Evidence.objects.filter(
+            pk=pk, company_id__in=book_memberships(request.user).values("company_id")
+        )
         .select_related("document")
         .first()
     )
@@ -109,6 +113,21 @@ def state(request, data):
         return result
     recent = max(memberships, key=lambda x: x.visited.timestamp() if x.visited else 0)
     m = next((m for m in memberships if m.company_id == request.session.get("cid")), recent)
+    if m.access.get("requests_only"):
+        c = m.company
+        department = m.access.get("department", "")
+        items = c.product_set.order_by("sku").values("id", "name", "sku", "unit")
+        requests = c.approval_set.filter(kind="Requisition", author=user).order_by("-pk")
+        result.update(
+            requestDesk=dict(
+                cid=c.pk,
+                name=c.name,
+                department=department,
+                items=list(items),
+                requests=list(requests.values("id", "status", "decision", "details")[:100]),
+            )
+        )
+        return result
     result["scope"] = scope(m)
     delta = data.get("scope") == result["scope"]
     after = int(data.get("after", 0)) if delta else 0
@@ -126,7 +145,11 @@ def state(request, data):
     result.update(
         preferences=c.preferences
         if owner
-        else {k: v for k, v in c.preferences.items() if k not in ("budgets", "funds")},
+        else {
+            k: v
+            for k, v in c.preferences.items()
+            if k not in ("budgets", "funds", "automatic_interest", "reminders")
+        },
         access=m.access,
         approvals=list(
             approvals.values(
@@ -196,6 +219,15 @@ def state(request, data):
         role=m.role,
     )
     if m.role == "Owner":
+        result["mailEnabled"] = settings.MAIL_ENABLED
+        if settings.MAIL_ENABLED:
+            from .models import MailJob
+
+            result["mailJobs"] = list(
+                MailJob.objects.filter(party__company=c)
+                .order_by("-id")
+                .values("id", "state", "kind", "party_id", "invoice__number", "created")[:50]
+            )
         result["layout"] = c.billlayout_set.values("id", "heading", "footer", "paper").last()
         result["attendance"] = list(c.attendance_set.order_by("-day", "employee_id").values())
         result["members"] = list(c.membership_set.values("user__username", "role", "access"))
@@ -401,6 +433,16 @@ def api(request):
                     "Select another login.",
                 )
                 return JsonResponse({})
+            if action == "fiscal_worksheet":
+                from .worksheets import worksheet
+
+                m = request.user.membership_set.get(company_id=data["cid"], role="Owner")
+                return JsonResponse(worksheet(m.company, data))
+            if action == "valuation_preview":
+                from .valuation import calculate
+
+                m = request.user.membership_set.get(company_id=data["cid"], role="Owner")
+                return JsonResponse(calculate(m.company, data))
             if action == "combined":
                 from .enterprise import combined
 
@@ -455,6 +497,7 @@ def api(request):
                 m = request.user.membership_set.select_related("company").get(
                     company_id=data["cid"]
                 )
+                require(not m.access.get("requests_only"), "Book access restricted.")
                 require(data.get("loan") or m.role in ("Owner", "Accountant"), "Read-only account.")
                 return JsonResponse(schedule(m.company, data))
             if action in (
@@ -471,6 +514,7 @@ def api(request):
                     company_id=data["cid"], role__in=["Owner", "Accountant"]
                 )
                 require(not settings.DEMO, "Use a private company for imports.")
+                require(not m.access.get("requests_only"), "Book access restricted.")
                 if action == "import_schema":
                     return JsonResponse(SCHEMAS)
                 if action == "import_ledgers":
@@ -506,7 +550,9 @@ def api(request):
                     company_id=data["cid"]
                 )
                 require(
-                    data.get("scope") == scope(membership), "Access changed. Reload the workspace."
+                    not membership.access.get("requests_only")
+                    and data.get("scope") == scope(membership),
+                    "Access changed. Reload the workspace.",
                 )
                 if action == "account_book":
                     from .registers import account_book
@@ -554,7 +600,7 @@ def vouchers(request, cid):
     if not authorized(request):
         return JsonResponse({"error": "Sign in first."}, status=401)
     m = request.user.membership_set.filter(company_id=cid).select_related("company").first()
-    if not m:
+    if not m or m.access.get("requests_only"):
         raise Http404
     try:
         after = int(request.GET.get("after", "0"))

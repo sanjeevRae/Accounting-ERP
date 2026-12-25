@@ -10,3 +10,4 @@ UMask=0077
 ExecStart=/usr/bin/docker compose exec -T web python manage.py run_schedules
 ExecStart=/usr/bin/docker compose exec -T web python manage.py verify_books
 ExecStart=/usr/bin/docker compose exec -T web python manage.py clearsessions
+ExecStart=/usr/bin/docker compose exec -T web python manage.py process_mail --reminders --send

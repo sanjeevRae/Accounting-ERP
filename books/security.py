@@ -68,7 +68,23 @@ def sign_in(request, name, password, token):
                     request.session["verified"] = factor.pk
                 else:
                     user = None
-        AccessAttempt.objects.create(ip=ip, username=name, success=user is not None)
+        attempt = AccessAttempt.objects.create(ip=ip, username=name, success=user is not None)
+        if user and settings.MAIL_ENABLED and settings.SECURITY_MAIL and ip:
+            from .models import MailJob
+
+            if (
+                not AccessAttempt.objects.filter(
+                    username=name, ip=ip, success=True, created__gte=now() - timedelta(days=30)
+                )
+                .exclude(pk=attempt.pk)
+                .exists()
+            ):
+                MailJob.objects.create(
+                    key=f"login-{attempt.pk}",
+                    kind="login",
+                    attempt=attempt,
+                    recipient=settings.SECURITY_MAIL,
+                )
     require(user, "Invalid credentials or authenticator code.")
     return user
 

@@ -1,14 +1,16 @@
 from django.db.models import Q, Sum
 
 from .engine import read_day, require
-from .models import Company, Entry
+from .models import Company, Entry, book_memberships
 
 
 def portfolio(user, data):
     start, end = read_day(data.get("start")), read_day(data.get("end"))
     require(start <= end, "Invalid date range.")
     # Aggregate inside the membership filter. Never accept an arbitrary company list.
-    companies = Company.objects.filter(membership__user=user).order_by("name")
+    companies = Company.objects.filter(pk__in=book_memberships(user).values("company_id")).order_by(
+        "name"
+    )
     rows = {
         c.pk: dict(name=c.name, income=0, expenses=0, bank=0, receivable=0, payable=0)
         for c in companies

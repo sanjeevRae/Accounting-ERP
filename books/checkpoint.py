@@ -108,6 +108,7 @@ def checkpoint(user, data):
         data.get("scope") == f"{user.pk}-{c.pk}-{m.pk}-{m.role}",
         "Access changed. Reload the workspace.",
     )
+    require(not m.access.get("requests_only"), "Book access restricted.")
     mode = data["action"]
     if mode == "location":
         state = data["location"]

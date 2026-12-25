@@ -559,7 +559,11 @@ function financeForm(kind, id) {
       "Save attendance",
     );
   }
-  if (kind === "loan") return loanForm();
+  if (kind === "loan") {
+    if (id && (S.d[id]?.kind !== "loan" || S.d[id].reversed))
+      throw new Error("The original loan is no longer available.");
+    return loanForm(id ? S.d[id] : null);
+  }
   if (kind === "writeoff") {
     const bill = S.d[id],
       customer = bill.kind === "sale";
@@ -903,6 +907,7 @@ function forecastReport(rows) {
     for (const a of d.allocations)
       applied.set(a.invoice, (applied.get(a.invoice) || 0) + a.amount);
   }
+  const revised = termsAt(live);
   const bucketFor = (due) => {
     const days = (date(due) - date(rangeTo)) / 86400000;
     return days <= 0
@@ -913,7 +918,11 @@ function forecastReport(rows) {
   };
   for (const d of live) {
     if (d.kind === "loan") {
-      for (const [due, value] of d.data.dues.slice(paid.get(d.id) || 0))
+      const terms = revised.get(d.id) || d.data;
+      if (terms.closed) continue;
+      for (const [due, value] of terms.dues.slice(
+        (paid.get(d.id) || 0) - (terms.offset || 0),
+      ))
         bucketFor(due)[2] += value;
     } else if (["sale", "purchase"].includes(d.kind)) {
       bucketFor(d.due)[d.kind === "sale" ? 0 : 1] +=

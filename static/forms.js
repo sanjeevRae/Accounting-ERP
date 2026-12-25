@@ -68,6 +68,16 @@ const vatFor = (day) =>
 const memoField = (optional) =>
   `<div class="full">${input("memo", optional ? "Notes (optional)" : "Description", "", "text", "maxlength=350", optional)}</div>`;
 const controls = [
+  "GRNI",
+  "SHIPPED",
+  "INTREC",
+  "INTINC",
+  "BADDEBT",
+  "ALLOW",
+  "FXAR",
+  "FXAP",
+  "FXPL",
+  "RND",
   "WIP",
   "STAFF",
   "1400",
@@ -157,6 +167,10 @@ function form(kind, id) {
         .filter(
           ([k]) =>
             ![
+              "goods_in",
+              "goods_out",
+              "accrual",
+              "interest_receipt",
               "scrap",
               "staff_advance",
               "wip_start",
@@ -262,6 +276,20 @@ function form(kind, id) {
           "",
         );
       body += pricingField(original?.data.pricing);
+      if (["sale", "pos"].includes(kind))
+        body += select(
+          "round_step",
+          "Round NPR total to",
+          [
+            [0, "Exact paisa"],
+            ...[5, 10, 25, 50, 100, 500].map((n) => [
+              n,
+              "NPR " + (n / 100).toFixed(2),
+            ]),
+          ],
+          0,
+          "",
+        );
       body += select(
         "currency",
         "Currency of rates and discounts",
@@ -792,7 +820,11 @@ function calculate() {
         net += base;
         vat += tax;
       }
-      box.textContent = `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(net + vat)}${value("split_amount") > 0 ? " · First payment NPR " + showAmount(net + vat - scaled(value("split_amount"))) : ""}`;
+      const step = BigInt(value("round_step") || 0),
+        gross = step ? round(net + vat, step) * step : net + vat;
+      box.textContent =
+        (step ? "Rounding " + showAmount(gross - net - vat) + " · " : "") +
+        `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(gross)}${value("split_amount") > 0 ? " · First payment NPR " + showAmount(gross - scaled(value("split_amount"))) : ""}`;
     } catch (e) {
       box.textContent = e.message;
     }
@@ -848,6 +880,7 @@ document.addEventListener("submit", async (e) => {
   const action = form.dataset.type;
   checkpoints.capture();
   const data = Object.fromEntries(new FormData(form));
+  if (action === "valuation") data.rates = closingRates(form);
   if (action === "pay_run") data.employees = payRows();
   if (action === "match_exact")
     data.lines = $$("[data-match]:checked").map((t) => ({
@@ -860,7 +893,7 @@ document.addEventListener("submit", async (e) => {
         Number(el.value),
       );
   }
-  if (action === "fulfill") {
+  if (action === "fulfill" || action === "goods_note") {
     data.deliver = {};
     for (const el of $$("[data-delivery]")) {
       data.deliver[el.dataset.delivery] = el.value;

@@ -225,7 +225,8 @@ def return_item(c, kind, data, day, cash):
 
     net = share(row["net"])
     vat = share(row["tax"])
-    total = net + vat
+    adjustment = share(row.get("rounding", 0))
+    total = net + vat + adjustment
     applied = 0 if origin.kind == "pos" else min(total, remaining(origin))
     refund = total - applied
     v = Voucher(total=total, tax=vat, party=origin.party, memo=field(data, "memo", 350))
@@ -241,6 +242,9 @@ def return_item(c, kind, data, day, cash):
         pricing=origin.data.get("pricing", "exclusive"),
         lines=[{**row, "qty": q, "net": net, "tax": vat, "discount": share(row["discount"])}],
     )
+    if "rounding" in row:
+        v.info["rounding"] = adjustment
+        v.info["lines"][0]["rounding"] = adjustment
     for key in ("billed_qty", "bonus", "landed"):
         if key in row:
             v.info["lines"][0][key] = share(row[key])
@@ -252,8 +256,11 @@ def return_item(c, kind, data, day, cash):
         v.entries = [("2000", applied), (cash, refund), ("1300", -vat)]
     else:
         v.entries = [("1100", -applied), (cash, -refund), ("4000", net), ("2100", vat)]
+        if adjustment:
+            v.entries.append(("RND", adjustment))
     if p.stock:
-        movements = list(origin.moves.filter(product=p))
+        physical = c.document_set.get(pk=origin.data["note"]) if origin.data.get("note") else origin
+        movements = list(physical.moves.filter(product=p))
         location = movements[0].warehouse
         stock(p, day, location)
         if purchase:

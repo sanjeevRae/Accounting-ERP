@@ -165,9 +165,23 @@ def apply_reservation(c, doc, data, moves):
             and r.party_id == doc.party_id
             and doc.day == localdate()
             and r.warehouse.name == doc.data["warehouse"]
-            and any(p.pk == r.product_id and -q >= r.quantity for p, q, *_ in moves),
-            "Select a current reservation for this customer, warehouse and full reserved quantity.",
+            and any(p.pk == r.product_id and q < 0 for p, q, *_ in moves),
+            "Select a current reservation for this customer, warehouse and item.",
         )
+        used = min(r.quantity, -next(q for p, q, *_ in moves if p.pk == r.product_id))
+        if used < r.quantity:
+            r.quantity -= used
+            r.save(update_fields=["quantity"])
+            r = Reservation(
+                company=c,
+                product=r.product,
+                warehouse=r.warehouse,
+                party=r.party,
+                until=r.until,
+                quantity=used,
+            )
+        doc.data.update(held_qty=used, reservation=int(data["reservation"]))
+        doc.save(update_fields=["data"])
         r.sale = doc
         r.status = "Fulfilled"
         r.save()

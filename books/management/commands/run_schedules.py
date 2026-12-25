@@ -11,7 +11,7 @@ from books.models import Schedule
 
 
 class Command(BaseCommand):
-    help = "Post due installments explicitly enabled by an active owner."
+    help = "Post installments and overdue customer interest enabled by an active owner."
 
     def handle(self, **options):
         failed = []
@@ -31,5 +31,8 @@ class Command(BaseCommand):
                     s.refresh_from_db()
             except (ValueError, ObjectDoesNotExist) as exc:
                 failed.append(f"{s.pk} ({exc})")
+        from books.valuation import run_interest
+
+        failed.extend(run_interest())
         if failed:
             raise CommandError("Review schedules " + ", ".join(failed))

@@ -146,9 +146,31 @@ def exercise():
             return None
 
     assert race(pay_once).count(None) == 3
+    from books.valuation import calculate
+
+    overdue = dispatch(action="party", kind="customer", name="Overdue")["id"]
+    dispatch(
+        action="sale",
+        party=overdue,
+        day=str(localdate() - timedelta(days=2)),
+        lines=[dict(product=product, qty=1, price=100)],
+    )
+    basis = dict(day=str(localdate()), method="provision", rate="5")
+    token = calculate(company, basis)["token"]
+
+    def provision_once(_):
+        try:
+            return dispatch(action="valuation", token=token, memo="Overdue balance", **basis)["doc"]
+        except ValueError as exc:
+            if "Preview again" not in str(exc):
+                raise
+            return None
+
+    assert race(provision_once).count(None) == 3
+    assert company.document_set.get(kind="accrual").total == 500
     call_command("verify_books")
     print(
-        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments and POS payment references passed."
+        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references and competing provision adjustments passed."
     )
 
 

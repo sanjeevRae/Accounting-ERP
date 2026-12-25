@@ -7,6 +7,7 @@ from decimal import Decimal
 from io import StringIO
 from uuid import uuid4
 
+from django.db.models import Q
 from django.utils.timezone import localdate, now
 
 from .engine import amount, fetch, field, lines, post, read_day, require, rounded, vat_rate
@@ -35,6 +36,8 @@ operations = {
     "order",
     "review",
     "fulfill",
+    "goods_note",
+    "match_note",
     "policy",
     "statement",
     "match",
@@ -52,6 +55,12 @@ def fulfill_order(c, user, o, data):
     )
     day = read_day(data.get("day"))
     require(day >= o.day, "Fulfillment precedes order.")
+    require(
+        not c.document_set.filter(
+            Q(data__order=o.id) | Q(data__dispatch_order=o.id), reversal__day__gt=day
+        ).exists(),
+        "Use a date on or after the latest order reversal.",
+    )
     previous = c.document_set.filter(data__order=o.id, reversal__isnull=True)
     require(not previous.filter(day__gt=day).exists(), "Use chronological delivery dates.")
     delivered = {}
@@ -59,7 +68,35 @@ def fulfill_order(c, user, o, data):
         for row in doc.data["lines"]:
             pid = row["product"]
             delivered[pid] = delivered.get(pid, 0) + row["qty"]
+    stage = data["action"] == "goods_note"
+    matched = data["action"] == "match_note"
+    billed = {d.data.get("note") for d in previous}
+    pending = next(
+        (
+            d
+            for d in c.document_set.filter(data__dispatch_order=o.pk, reversal__isnull=True)
+            if d.pk not in billed
+        ),
+        None,
+    )
+    require(matched == bool(pending), "Invoice the outstanding goods note first, or reload orders.")
     requested = data.get("deliver")
+    if pending:
+        require(
+            str(pending.pk) == str(data.get("note"))
+            and pending.day <= day
+            and not c.document_set.filter(data__note=pending.pk, reversal__day__gt=day).exists(),
+            "Check the goods note and latest reversal dates.",
+        )
+        requested = {
+            str(line["product"]): str(Decimal(line["qty"]) / 1000)
+            for line in pending.data["order_lines"]
+        }
+        require(
+            amount(data.get("bill_total")) == pending.data["gross"]
+            and amount(data.get("bill_vat")) == pending.data["expected_tax"],
+            "Bill total or VAT differs from the order and goods note.",
+        )
     require(requested is None or isinstance(requested, dict), "Check the delivery quantities.")
     approved = {str(line["product"]) for line in o.details["lines"]}
     require(requested is None or requested.keys() <= approved, "Choose only approved items.")
@@ -86,7 +123,15 @@ def fulfill_order(c, user, o, data):
     payload = {k: data.get(k, "") for k in ("day", "due", "reference", "warehouse", "project")}
     payload.update(o.details, party=o.party_id)
     payload["lines"] = selected
-    doc = post(c, user, kind, payload, order=o)
+    if stage:
+        payload["due"] = str(day)
+        payload["memo"] = field(data, "memo", 250)
+    if pending:
+        payload["warehouse"] = pending.data["warehouse"]
+        payload["project"] = pending.data.get("project")
+    doc = post(c, user, kind, payload, order=o, delivery=stage, note=pending)
+    if stage:
+        return doc
     if complete:
         require(
             sum(previous.values_list("total", flat=True)) == o.details["total"],
@@ -283,7 +328,7 @@ def operate(c, user, role, action, data):
         o.reviewer = user
         o.save()
         msg = f"{status} order #{o.pk}"
-    elif action == "fulfill":
+    elif action in ("fulfill", "goods_note", "match_note"):
         o = fetch(Order, c, data.get("id"))
         doc = fulfill_order(c, user, o, data)
         result["doc"] = doc.pk
@@ -293,18 +338,26 @@ def operate(c, user, role, action, data):
         require(c.account_set.filter(code=bank, book="bank").exists(), "Select a bank account.")
         reader = csv.DictReader(StringIO(field(data, "csv", 500000).lstrip("\ufeff")))
         require(
-            reader.fieldnames == ["date", "reference", "amount"],
-            "Use date,reference,amount as the first row.",
+            reader.fieldnames
+            in (["date", "reference", "amount"], ["date", "reference", "debit", "credit"]),
+            "Use date,reference,amount or date,reference,debit,credit as the first row.",
         )
         batch = []
         for row in reader:
             require(
-                None not in row and len(batch) < 2000,
+                None not in row and None not in row.values() and len(batch) < 2000,
                 "Check statement columns and limit to 2,000 lines.",
             )
             day = read_day(row["date"])
-            raw = field(row, "amount", 30)
-            value = -amount(raw[1:]) if raw.startswith("-") else amount(raw)
+            if "amount" in row:
+                raw = field(row, "amount", 30)
+                value = -amount(raw[1:]) if raw.startswith("-") else amount(raw)
+            else:
+                debit, credit = (amount(field(row, col, 30, False)) for col in ("debit", "credit"))
+                require(
+                    bool(debit) != bool(credit), "Enter either a debit or a credit on each line."
+                )
+                value = credit - debit
             require(
                 value and day <= localdate() and (not c.lock or day > c.lock),
                 "Invalid statement amount or date.",

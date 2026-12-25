@@ -9,7 +9,7 @@ from uuid import UUID
 
 import nepali_datetime as bs
 from django.db import transaction
-from django.db.models import Max, Sum
+from django.db.models import Max, Q, Sum
 from django.utils.timezone import localdate
 
 from .models import (
@@ -70,6 +70,16 @@ CHART = {
     },
 }
 CONTROL = {
+    "GRNI",
+    "SHIPPED",
+    "INTREC",
+    "INTINC",
+    "BADDEBT",
+    "ALLOW",
+    "FXAR",
+    "FXAP",
+    "FXPL",
+    "RND",
     "WIP",
     "STAFF",
     "1400",
@@ -89,6 +99,10 @@ CONTROL = {
     "5000",
 }
 PREFIX = dict(
+    goods_in="GRN",
+    goods_out="DC",
+    accrual="ADJ",
+    interest_receipt="INT",
     staff_advance="EMP",
     wip_start="WIP",
     wip_finish="FG",
@@ -311,7 +325,20 @@ def project_share(c, data):
     return {"second_project": second.pk, "second_percent": str(Decimal(share) / 100)}
 
 
-def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approved=False):
+def post(
+    c,
+    user,
+    kind,
+    data,
+    *,
+    order=None,
+    closing=None,
+    schedule=None,
+    approved=False,
+    valuation=None,
+    delivery=False,
+    note=None,
+):
     from .inventory import (
         apply_reservation,
         issue_cost,
@@ -370,7 +397,27 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
     from .adjustments import adjustments, extra_voucher
     from .enterprise import advance, apply_tax
 
-    if kind == "staff_advance":
+    if kind == "accrual":
+        from .valuation import entries_for
+
+        require(valuation and memo, "Review the adjustment first.")
+        entries, total = entries_for(c, accounts, valuation)
+        info.update(valuation)
+    elif kind == "interest_receipt":
+        party = fetch(Party, c, data.get("party"))
+        total = amount(data.get("amount"))
+        require(
+            memo and party.kind == "customer" and "INTREC" in accounts,
+            "Choose a customer and enter an accrued interest receipt.",
+        )
+        from .valuation import collectible
+
+        require(
+            0 < total <= collectible(c, party, day),
+            "Receipt exceeds accrued interest for this customer.",
+        )
+        entries = [(cash, total), ("INTREC", -total)]
+    elif kind == "staff_advance":
         total, entries, details = advance(c, accounts, data, cash, day)
         info.update(details)
     elif kind in ("wip_start", "wip_finish"):
@@ -469,7 +516,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                 and source.day <= day,
                 "Select an available quotation for this customer.",
             )
-        if purchase:
+        if purchase and not delivery:
             ref = field(data, "reference", 60)
             require(
                 not c.document_set.filter(
@@ -549,7 +596,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                 entries.append(("1200" if p.stock else "5100", net))
             else:
                 entries.append(("4000", -net))
-            if p.stock:
+            if p.stock and not note:
                 units, value = stock(p, day, warehouse)
                 if purchase:
                     moves.append((p, q, net))
@@ -558,6 +605,29 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                     cost = issue_cost(p, warehouse, units, value, q)
                     entries.extend([("5000", cost), ("1200", -cost)])
                     moves.append((p, -q, -cost))
+        step = amount(data.get("round_step"), 1)
+        if step:
+            require(
+                kind in ("sale", "pos")
+                and not order
+                and currency == "NPR"
+                and step in (5, 10, 25, 50, 100, 500),
+                "Choose an NPR invoice rounding increment.",
+            )
+            adjustment = rounded(total, step) * step - total
+            info.update(round_step=step, rounding=adjustment)
+            if adjustment:
+                accounts["RND"], _ = Account.objects.get_or_create(
+                    company=c, code="RND", defaults=dict(name="Invoice rounding", kind="Income")
+                )
+                entries.append(("RND", -adjustment))
+                base = assigned = 0
+                for line in info["lines"]:
+                    base += line["net"] + line["tax"]
+                    target = rounded(adjustment * base, total)
+                    line["rounding"] = target - assigned
+                    assigned = target
+                total += adjustment
         if purchase:
             landed_cost(c, data, info, moves, entries)
             entries.extend([("1300", tax), ("2000", -total)])
@@ -577,6 +647,47 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                     outstanding + total <= party.credit_limit,
                     "Credit limit exceeded. Record a receipt or ask the owner to review the limit.",
                 )
+        if delivery:
+            require(
+                order and len(moves) == len(info["lines"]),
+                "Use a delivery containing stocked items only.",
+            )
+            info.update(
+                dispatch_order=info.pop("order"),
+                gross=total,
+                expected_tax=tax,
+                order_lines=info.pop("lines"),
+            )
+            total = abs(sum(m[2] for m in moves))
+            tax = 0
+            due = None
+            kind = "goods_in" if purchase else "goods_out"
+            code = "GRNI" if purchase else "SHIPPED"
+            accounts[code], _ = Account.objects.get_or_create(
+                company=c,
+                code=code,
+                defaults=dict(
+                    name="Goods received pending invoice"
+                    if purchase
+                    else "Goods dispatched pending invoice",
+                    kind="Liability" if purchase else "Asset",
+                ),
+            )
+            entries = (
+                [("1200", total), (code, -total)] if purchase else [(code, total), ("1200", -total)]
+            )
+        if note:
+            require(
+                note.data["dispatch_order"] == order.pk
+                and note.data["gross"] == total
+                and note.data["expected_tax"] == tax,
+                "Approved quantity, price or VAT changed.",
+            )
+            info.update(note=note.pk, lines=note.data["order_lines"])
+            if purchase:
+                entries = [("GRNI", note.total), ("1300", tax), ("2000", -total)]
+            else:
+                entries.extend([("5000", note.total), ("SHIPPED", -note.total)])
     elif kind in ("payment", "receipt"):
         outgoing = kind == "payment"
         total = 0
@@ -716,6 +827,7 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
         if schedule:
             info.update(schedule=schedule.pk, installment=schedule.posted + 1)
     else:
+        require(kind == "reversal", "Use approved order fulfillment.")
         original = fetch(Document, c, data.get("original"))
         require(
             not c.cheque_set.filter(bill=original, status="Pending").exists(),
@@ -732,6 +844,21 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                 ).exists(),
                 "Reverse later employee transactions first.",
             )
+        if original.kind == "accrual":
+            require(
+                not c.document_set.filter(
+                    kind="accrual", data__method=original.data["method"], pk__gt=original.pk
+                )
+                .filter(Q(reversal__isnull=True) | Q(reversal__day__gt=day))
+                .exists(),
+                "Reverse later adjustments first.",
+            )
+            if original.data["method"] == "late":
+                from .valuation import check_collections
+
+                check_collections(c, original, day)
+                if c.preferences.pop("automatic_interest", None):
+                    c.save(update_fields=["preferences"])
         require(original.kind != "year_end", "A fiscal closing cannot be reversed.")
         if original.kind in ("loan", "loan_payment"):
             from .loans import check_reversal
@@ -750,6 +877,13 @@ def post(c, user, kind, data, *, order=None, closing=None, schedule=None, approv
                     kind="funds", data__purpose="Repay", day__gt=day, reversal__isnull=True
                 ).exists(),
                 "Reverse dependent loan repayments first.",
+            )
+        if original.kind in ("goods_in", "goods_out"):
+            require(
+                not c.document_set.filter(data__note=original.pk)
+                .filter(Q(reversal__isnull=True) | Q(reversal__day__gt=day))
+                .exists(),
+                "Reverse the matched bill first and check dates.",
             )
         if original.data.get("order"):
             order_id = original.data["order"]
@@ -936,6 +1070,13 @@ def execute(user, cid, data):
     from .operations import operate, operations
 
     if action in (
+        "valuation",
+        "interest_run",
+        "mail_invoice",
+        "mail_reminders",
+        "interest_policy",
+        "interest_receipt",
+        "accrual",
         "writeoff",
         "scrap",
         "staff_advance",
@@ -955,7 +1096,15 @@ def execute(user, cid, data):
         require(role == "Owner", "Only the owner can change these settings.")
     from .enterprise import actions, enterprise
 
-    if action in actions:
+    if action in ("valuation", "interest_run", "interest_policy"):
+        from .valuation import process
+
+        message, result = process(c, user, data)
+    elif action in ("mail_invoice", "mail_reminders"):
+        from .notifications import configure
+
+        message = configure(c, user, data)
+    elif action in actions:
         message, result = enterprise(c, member, data)
     elif action in ("reserve", "release_stock"):
         from .inventory import reserve
@@ -1160,8 +1309,16 @@ def execute(user, cid, data):
             )
             require(
                 role == "Owner"
-                or doc.reversal_of.kind not in ("payroll", "writeoff", "scrap", "staff_advance"),
-                "Payroll and write-offs require owner access.",
+                or doc.reversal_of.kind
+                not in (
+                    "payroll",
+                    "writeoff",
+                    "scrap",
+                    "staff_advance",
+                    "accrual",
+                    "interest_receipt",
+                ),
+                "Only the owner can reverse this controlled voucher.",
             )
         result["doc"] = doc.pk
         message = f"Posted {doc.number} • NPR {doc.total / 100:,.2f}"

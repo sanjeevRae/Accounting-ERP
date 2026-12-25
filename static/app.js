@@ -226,6 +226,7 @@ function render() {
       "</article></div>";
     return;
   }
+  if (S.requestDesk) return requestDesk();
   if (S.portals?.length) return portalView();
   if (S.guest || !S.company) {
     auth();
@@ -1090,7 +1091,7 @@ function detail(id) {
            money(r.net),
          ]),
        ) +
-       `<p>Subtotal ${fmt(d.total - d.tax)} · VAT (${d.data.vat / 100}% on taxable items) ${fmt(d.tax)} · Rates ${d.data.pricing === "inclusive" ? "include" : "exclude"} VAT</p>`
+       `<p>Subtotal ${fmt(d.total - d.tax - (d.data.rounding || 0))} ${d.data.rounding ? " · Rounding " + fmt(d.data.rounding) : ""} · VAT (${d.data.vat / 100}% on taxable items) ${fmt(d.tax)} · Rates ${d.data.pricing === "inclusive" ? "include" : "exclude"} VAT</p>`
      : ""
  }
  ${d.data.currency && d.data.currency !== "NPR" ? "<p>Rates and discounts in " + esc(d.data.currency) + " · NPR " + d.data.rate / 1000000 + " per unit · Net and tax in NPR</p>" : ""}
@@ -1135,7 +1136,7 @@ function detail(id) {
  ${documentTools(d)}
  ${billingDetail(d)}
  ${extras(d)}
- <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["payroll", "staff_advance", "scrap", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["accrual", "interest_receipt", "payroll", "staff_advance", "scrap", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,

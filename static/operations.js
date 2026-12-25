@@ -1,5 +1,7 @@
 "use strict";
 const extraKinds = {
+  goods_in: "Goods receipt note",
+  goods_out: "Delivery challan",
   credit: "Credit note",
   debit: "Debit note",
   advance: "Advance",
@@ -11,6 +13,8 @@ const extraKinds = {
 };
 Object.assign(kinds, extraKinds);
 Object.assign(glyphs, {
+  goods_in: "package",
+  goods_out: "truck",
   credit: "file-minus",
   debit: "file-minus",
   advance: "wallet",
@@ -21,6 +25,8 @@ Object.assign(glyphs, {
   count: "clipboard-list",
 });
 const extraTitles = {
+  goods_note: "Record stock movement",
+  match_note: "Match invoice to goods note",
   ...extraKinds,
   recipe: "New bill of materials",
   match_exact: "Review exact matches",
@@ -124,7 +130,7 @@ function operationsView() {
               : "",
         ),
         ["Approved", "Partial"].includes(o.status)
-          ? writeBtn("Fulfill", "fulfill:" + o.id)
+          ? orderActions(o)
           : o.status === "Pending" && o.author__username !== S.username
             ? writeBtn("Review", "review:" + o.id)
             : o.voucher_id
@@ -307,8 +313,45 @@ function operationsView() {
     `<article class="sheet"><div class="tools"><div class="tabs">${labels.map((l) => button(l, "tab:" + l, "", l === tab ? "selected" : "")).join("")}</div>${button("CSV", "csv", "download", "bare")}</div>${body}</article>`
   );
 }
+function orderIndex() {
+  if (S.orderIndex) return S.orderIndex;
+  const deliveries = new Map(),
+    pending = new Map(),
+    billed = new Set();
+  for (const d of S.docs) {
+    if (d.reversed) continue;
+    if (d.data.order) {
+      if (!deliveries.has(d.data.order)) deliveries.set(d.data.order, []);
+      deliveries.get(d.data.order).push(d);
+      if (d.data.note) billed.add(d.data.note);
+    }
+    if (d.data.dispatch_order) pending.set(d.data.dispatch_order, d);
+  }
+  for (const [order, note] of pending)
+    if (billed.has(note.id)) pending.delete(order);
+  S.orderIndex = { deliveries, pending };
+  return S.orderIndex;
+}
+function pendingNote(id) {
+  return orderIndex().pending.get(Number(id));
+}
+function orderActions(o) {
+  const note = pendingNote(o.id);
+  if (note)
+    return (
+      button(note.number, "doc:" + note.id, "", "link") +
+      writeBtn("Match invoice", "match_note:" + o.id)
+    );
+  return (
+    writeBtn("Fulfill", "fulfill:" + o.id) +
+    writeBtn(
+      S.p[o.party_id].kind === "supplier" ? "Receive stock" : "Dispatch",
+      "goods_note:" + o.id,
+    )
+  );
+}
 function deliveries(id) {
-  return S.docs.filter((d) => d.data.order == id && !d.reversed);
+  return orderIndex().deliveries.get(Number(id)) || [];
 }
 function orderLeft(id, r) {
   return (
@@ -435,6 +478,44 @@ function operationForm(kind, id) {
           ["Rejected", "Reject"],
         ]);
       break;
+    case "match_note": {
+      const note = pendingNote(id);
+      if (!note) return toast("Reload to review the open goods note.");
+      content =
+        key +
+        hidden("note", note.id) +
+        '<p class="full">Order #' +
+        id +
+        " · " +
+        note.number +
+        " · " +
+        esc(note.data.warehouse) +
+        " · NPR " +
+        fmt(note.data.gross) +
+        " including VAT " +
+        fmt(note.data.expected_tax) +
+        '. Check all quantities against the invoice before confirming.</p><div class="full">' +
+        table(
+          ["Item", "Qty", "Price"],
+          note.data.order_lines.map((l) => [
+            "",
+            esc(l.name),
+            l.qty / 1000,
+            money(l.price),
+          ]),
+        ) +
+        "</div>" +
+        todayField() +
+        input("due", "Due date", shift(S.today, 30), "date") +
+        amountField("bill_total", "Invoice total") +
+        amountField("bill_vat", "Invoice VAT") +
+        (note.kind === "goods_in"
+          ? input("reference", "Supplier bill no.")
+          : "");
+      submit = "Confirm and post invoice";
+      break;
+    }
+    case "goods_note":
     case "fulfill": {
       wide = true;
       const order = S.orders.find((x) => x.id == id);
@@ -464,13 +545,16 @@ function operationForm(kind, id) {
           )
           .join("") +
         todayField() +
-        input("due", "Due date", shift(S.today, 30), "date") +
+        (kind === "goods_note"
+          ? memoField(false)
+          : input("due", "Due date", shift(S.today, 30), "date")) +
         warehouseField() +
         projectField() +
-        (S.p[order.party_id].kind === "supplier"
+        (kind !== "goods_note" && S.p[order.party_id].kind === "supplier"
           ? input("reference", "Supplier bill no.")
           : "");
-      submit = "Post delivery";
+      submit =
+        kind === "goods_note" ? "Post stock movement only" : "Post delivery";
       break;
     }
     case "open_shift":
@@ -488,7 +572,7 @@ function operationForm(kind, id) {
         "<p>Use zero for a write-off. Tax on disposal requires separate review.</p>";
       break;
     case "statement":
-      content = `<div class="full"><p>Paste a CSV with a header, AD dates, unique references and signed NPR amounts. Use negative amounts for withdrawals.</p><textarea name="csv" rows="9" required placeholder="date,reference,amount&#10;${S.today},BANK-001,-120.50"></textarea></div>`;
+      content = `<div class="full"><p>Choose or paste CSV with AD dates and unique references. Use negative amounts for withdrawals, or use date,reference,debit,credit with withdrawals under debit and deposits under credit.</p><label>Statement CSV<input type="file" accept=".csv,text/csv" id="bankCSV"></label><textarea name="csv" rows="9" required placeholder="date,reference,amount&#10;${S.today},BANK-001,-120.50"></textarea></div>`;
       content = cashField("bank", "Bank account", "bank") + content;
       submit = "Import";
       break;
@@ -687,6 +771,23 @@ function operationForm(kind, id) {
     `<form data-type="${kind}"><div class="fields">${content}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
     wide,
   );
+  if (kind === "statement") {
+    const file = $("#bankCSV"),
+      csv = modal.querySelector("[name=csv]");
+    file.onchange = async () => {
+      const selected = file.files[0];
+      if (!selected) return;
+      if (selected.size > 1500000) return toast("Select a smaller statement.");
+      try {
+        const contents = await selected.text();
+        if (!file.isConnected || selected !== file.files[0]) return;
+        csv.value = contents;
+        csv.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch {
+        toast("Could not read statement.");
+      }
+    };
+  }
   if (["order", "produce", "recipe"].includes(kind)) addMaterial(kind);
   if (kind === "produce") {
     const f = modal.querySelector("form");

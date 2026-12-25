@@ -141,7 +141,9 @@ class Command(BaseCommand):
                 .order_by("day", "id")
             )
             reversed_ids = {d.reversal_of_id for d in docs if d.reversal_of_id}
+            notes = {}
             loans = {}
+            agreements = {}
             principal = Counter()
             installments = Counter()
             verify_bank(c, docs)
@@ -192,6 +194,50 @@ class Command(BaseCommand):
                     )
                 if d.pk in reversed_ids:
                     continue
+                if d.kind in ("goods_in", "goods_out"):
+                    notes[d.pk] = d
+                    expected["GRNI" if d.kind == "goods_in" else "SHIPPED"] += (
+                        -d.total if d.kind == "goods_in" else d.total
+                    )
+                    check(
+                        sum(m.value for m in d.moves.all())
+                        == (d.total if d.kind == "goods_in" else -d.total),
+                        at,
+                    )
+                if d.data.get("note"):
+                    note = notes.pop(d.data["note"], None)
+                    check(
+                        note
+                        and note.data["dispatch_order"] == d.data["order"]
+                        and d.data["lines"] == note.data["order_lines"]
+                        and d.total == note.data["gross"]
+                        and d.tax == note.data["expected_tax"]
+                        and note.party_id == d.party_id,
+                        at,
+                    )
+                    expected["GRNI" if d.kind == "purchase" else "SHIPPED"] += (
+                        note.total if d.kind == "purchase" else -note.total
+                    )
+                if d.kind == "accrual":
+                    from books.valuation import PAIRS
+
+                    a, b = PAIRS[d.data["method"]]
+                    change = d.data["target"] - d.data["previous"]
+                    check(
+                        d.total == abs(change)
+                        and d.data["target"] == sum(row["value"] for row in d.data["rows"]),
+                        at,
+                    )
+                    check(
+                        {e.account.code: e.amount for e in entries}
+                        == {a[0]: change, b[0]: -change},
+                        at,
+                    )
+                    expected[a[0]] += change
+                    expected[b[0]] -= change
+                if d.kind == "interest_receipt":
+                    expected["INTREC"] -= d.total
+                    check(expected["INTREC"] >= 0, at)
                 if d.kind == "staff_advance":
                     expected["STAFF"] += d.data["principal"]
                     check(
@@ -206,6 +252,19 @@ class Command(BaseCommand):
                 if d.kind == "loan":
                     code = d.data["ledger"]
                     check(code.startswith("LN") and code not in loans, at)
+                    if d.data.get("replaces"):
+                        source = next(
+                            (k for k, v in loans.items() if v.pk == d.data["replaces"]), None
+                        )
+                        check(
+                            source
+                            and principal[source] == d.total
+                            and sum(e.amount for e in entries if e.account.code == source)
+                            == d.total,
+                            at,
+                        )
+                        principal[source] = 0
+                    agreements[code] = (0, d.data)
                     loans[code] = d
                     principal[code] = d.total
                     check(len(d.data["dues"]) == d.data["months"], at)
@@ -215,14 +274,32 @@ class Command(BaseCommand):
                     loan = loans.get(code)
                     check(loan and loan.pk == d.data["loan"], at)
                     installments[code] += 1
-                    expected_interest = round_ratio(
-                        principal[code] * loan.data["annual_rate"], 120000
-                    )
+                    offset, terms = agreements[code]
+                    expected_interest = round_ratio(principal[code] * terms["annual_rate"], 120000)
                     portion = sum(e.amount for e in entries if e.account.code == code)
                     expense = sum(e.amount for e in entries if e.account.kind == "Expense")
-                    check(installments[code] == d.data["installment"] <= loan.data["months"], at)
-                    due, payment = loan.data["dues"][installments[code] - 1]
-                    if d.data.get("payoff"):
+                    check(
+                        installments[code] == d.data["installment"] <= offset + terms["months"], at
+                    )
+                    due, payment = terms["dues"][installments[code] - offset - 1]
+                    if d.data.get("recast"):
+                        from books.loans import amortize
+
+                        updated = d.data["recast"]
+                        check(
+                            0 < portion < principal[code] and updated["first_due"] > str(d.day), at
+                        )
+                        check(
+                            updated["dues"]
+                            == [
+                                [r["due"], r["payment"]]
+                                for r in amortize(principal[code] - portion, updated)
+                            ],
+                            at,
+                        )
+                        agreements[code] = (installments[code], updated)
+                        expected_interest = d.data["interest"]
+                    elif d.data.get("payoff"):
                         check(d.day >= loan.day and portion == principal[code], at)
                         expected_interest = d.data["interest"]
                     else:
@@ -240,7 +317,11 @@ class Command(BaseCommand):
                     check(
                         (principal[code] == 0)
                         == (
-                            bool(d.data.get("payoff")) or installments[code] == loan.data["months"]
+                            bool(d.data.get("payoff"))
+                            or (
+                                not d.data.get("recast")
+                                and installments[code] == offset + terms["months"]
+                            )
                         ),
                         at,
                     )
@@ -273,7 +354,21 @@ class Command(BaseCommand):
                 if d.kind in ("sale", "pos", "purchase", "credit", "debit") and not d.data.get(
                     "opening"
                 ):
-                    check(sum(x["net"] + x["tax"] for x in d.data["lines"]) == d.total, at)
+                    base = sum(x["net"] + x["tax"] for x in d.data["lines"])
+                    delta = d.data.get("rounding", 0)
+                    check(
+                        base + delta == d.total
+                        and sum(x.get("rounding", 0) for x in d.data["lines"]) == delta,
+                        at,
+                    )
+                    check(
+                        sum(e.amount for e in entries if e.account.code == "RND")
+                        == (delta if d.kind == "credit" else -delta),
+                        at,
+                    )
+                    if d.data.get("round_step"):
+                        step = d.data["round_step"]
+                        check(round_ratio(base, step) * step == d.total, at)
                     check(sum(x["tax"] for x in d.data["lines"]) == d.tax, at)
                     if d.kind in ("purchase", "debit"):
                         expected["1300"] += d.tax if d.kind == "purchase" else -d.tax
@@ -299,6 +394,12 @@ class Command(BaseCommand):
                 if code.startswith("LN"):
                     check(-net == principal[code], f"company {c.pk}, loan principal {code}")
             for code in (
+                "GRNI",
+                "SHIPPED",
+                "INTREC",
+                "FXAR",
+                "FXAP",
+                "ALLOW",
                 "STAFF",
                 "WIP",
                 "1100",

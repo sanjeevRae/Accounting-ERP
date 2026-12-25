@@ -9,7 +9,17 @@ from django.db.models import Q, Sum
 from django.utils.timezone import localdate
 
 from .engine import amount, fetch, field, read_day, require, rounded
-from .models import Account, Approval, Company, Employee, Entry, Party, Product, TaxPolicy
+from .models import (
+    Account,
+    Approval,
+    Company,
+    Employee,
+    Entry,
+    Party,
+    Product,
+    TaxPolicy,
+    book_memberships,
+)
 
 actions = {
     "eligibility",
@@ -71,13 +81,9 @@ def apply_tax(c, day, kind, data, info, base):
         return {**data, "tds_rate": f"{rate // 100}.{rate % 100:02}"}
     deduction = amount(data.get("annual_deduction"))
     taxable = max(0, 12 * base - deduction)
-    floor = tax = 0
-    for cap, rate in rules["bands"]:
-        top = min(cap or taxable, taxable)
-        tax += (top - floor) * rate
-        floor = top
-        if floor == taxable:
-            break
+    from .worksheets import progressive
+
+    tax = progressive(taxable, rules["bands"])
     monthly = rounded(tax, 120000)
     info.update(annual_deduction=deduction, taxable_salary=taxable, annual_tax=rounded(tax, 10000))
     return {**data, "tds": f"{monthly // 100}.{monthly % 100:02}"}
@@ -344,7 +350,7 @@ def combined(user, data):
         "Check branches and dates.",
     )
     names = dict(
-        user.membership_set.filter(company_id__in=ids).values_list("company_id", "company__name")
+        book_memberships(user).filter(company_id__in=ids).values_list("company_id", "company__name")
     )
     require(len(names) == len(ids), "Duplicate or unavailable branch.")
     before = start - (end - start) - timedelta(days=1)
@@ -369,7 +375,28 @@ def combined(user, data):
         ),
     ):
         cols[r.pop("account__code")].update({k: v or 0 for k, v in r.items()})
+    # Worksheet only. A balanced intercompany entry changes the group result
+    # without altering any branch's statutory books.
+    eliminations = []
+    for line in field(data, "eliminations", 6000, False).splitlines():
+        parts = [v.strip() for v in line.split(",", 3)]
+        require(
+            len(parts) == 4 and parts[3], "Enter debit code, credit code, amount and explanation."
+        )
+        dr, cr, raw, note = parts
+        value = amount(raw)
+        require(
+            len(ids) > 1 and value and dr != cr and dr in cols and cr in cols,
+            "Check branch selection, ledger codes and amounts.",
+        )
+        for code, n in ((dr, value), (cr, -value)):
+            row = cols[code]
+            row["closing"] += n
+            row["current"] += n
+            row["eliminated"] = row.get("eliminated", 0) + n
+        eliminations.append(dict(debit=dr, credit=cr, amount=value, memo=note))
     return dict(
+        eliminations=eliminations,
         rows=sorted(cols.values(), key=lambda row: row["code"]),
         branches=list(names.values()),
         previous=before,

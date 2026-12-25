@@ -96,3 +96,14 @@ IDLE_MINUTES = int(os.environ.get("KHATA_IDLE_MINUTES", "30"))
 CLAMD_SOCKET = os.getenv("KHATA_CLAMD_SOCKET", "")
 if not 1 <= IDLE_MINUTES <= 480:
     raise RuntimeError("Choose KHATA_IDLE_MINUTES between 1 and 480.")
+
+# Explicit opt-in. Mail is delivered only by the separate queue worker.
+MAIL_ENABLED = os.getenv("KHATA_MAIL_ENABLED") == "1" and not DEMO
+EMAIL_HOST = os.getenv("KHATA_SMTP_HOST", "")
+EMAIL_PORT = int(os.getenv("KHATA_SMTP_PORT") or "587")
+EMAIL_HOST_USER = os.getenv("KHATA_SMTP_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("KHATA_SMTP_PASSWORD", "")
+EMAIL_USE_TLS = True
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = os.getenv("KHATA_MAIL_FROM", "")
+SECURITY_MAIL = os.getenv("KHATA_SECURITY_MAIL", "")

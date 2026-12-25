@@ -6,7 +6,19 @@ function termPrincipal() {
   );
 }
 
+function termsAt(docs) {
+  const map = new Map();
+  for (const d of docs) {
+    if (d.reversed && docs === S.docs) continue;
+    if (d.kind === "loan" && d.data.replaces)
+      map.set(d.data.replaces, { closed: true });
+    if (d.kind === "loan_payment" && d.data.recast && !map.has(d.data.loan))
+      map.set(d.data.loan, { ...d.data.recast, offset: d.data.installment });
+  }
+  return map;
+}
 function loanRegister() {
+  const revisions = termsAt(S.docs);
   const paid = new Map();
   for (const d of S.docs) {
     if (d.kind !== "loan_payment" || d.reversed) continue;
@@ -38,7 +50,11 @@ function loanRegister() {
         .map((d) => {
           const x = d.data,
             p = paid.get(d.id) || { count: 0, interest: 0 };
-          const next = !p.closed && x.dues[p.count];
+          const agreement = revisions.get(d.id) || x;
+          const next =
+            !p.closed &&
+            !agreement.closed &&
+            agreement.dues[p.count - (agreement.offset || 0)];
           return [
             "loanPlan:" + d.id,
             esc(x.lender) +
@@ -48,9 +64,15 @@ function loanRegister() {
               x.ledger +
               "</small>",
             d.day,
-            x.annual_rate / 100 + "%",
+            (agreement.annual_rate ?? x.annual_rate) / 100 + "%",
             money(d.total),
-            p.closed ? "Paid off" : p.count + " / " + x.months,
+            agreement.closed
+              ? "Refinanced"
+              : p.closed
+                ? "Paid off"
+                : p.count +
+                  " / " +
+                  (agreement.months + (agreement.offset || 0)),
             money(p.interest),
             money(-glBalance(x.ledger)),
             next
@@ -103,7 +125,7 @@ function loanTable(plan) {
   );
 }
 
-function loanForm() {
+function loanForm(replace) {
   financeDialog(
     "loan",
     input("lender", "Lender", "", "text", "maxlength=80") +
@@ -114,9 +136,17 @@ function loanForm() {
         "text",
         "maxlength=60",
       ) +
-      todayField("day", "Date received") +
-      cashField() +
-      amountField("amount", "Principal received (NPR)") +
+      todayField("day", replace ? "Transfer date" : "Date received") +
+      (replace
+        ? hidden("replace", replace.id) +
+          input(
+            "amount",
+            "Principal transferred · no cash entry",
+            (-glBalance(replace.data.ledger) / 100).toFixed(2),
+            "number",
+            "readonly",
+          )
+        : cashField() + amountField("amount", "Principal received (NPR)")) +
       input(
         "annual_rate",
         "Nominal annual interest (%)",
@@ -145,13 +175,14 @@ function loanForm() {
       memoField(false) +
       `<div class="full"><p>Interest is charged monthly on the opening principal. Each period counts as a full month, including the first. Check the schedule against the signed agreement before recording funds received.</p>
       <button type="button" id="previewLoan">Preview schedule</button><div id="loanPreview"></div></div>`,
-    "Post loan received",
+    replace ? "Refinance principal" : "Post loan received",
     true,
   );
   const f = modal.querySelector("form"),
     submit = f.querySelector("button.primary"),
     preview = $("#loanPreview"),
     err = f.querySelector(".error");
+  if (replace) f.dataset.source = replace.id;
   submit.disabled = true;
   let revision = 0;
   f.addEventListener("input", () => {
@@ -185,14 +216,51 @@ async function showLoan(id) {
   const due = plan.rows.find((r) => !r.doc);
   show(
     "Loan schedule · " + esc(x.reference),
-    `<p>${esc(x.lender)} · ${x.annual_rate / 100}% per year · ${x.method === "emi" ? "Fixed payment" : "Equal principal"} · NPR</p>
+    `<p>${esc(x.lender)} · ${plan.annual_rate / 100}% per year · ${x.method === "emi" ? "Fixed payment" : "Equal principal"} · NPR</p>
     <div class="actions">${button("Original voucher", "doc:" + id)}${button("Ledger", "ledger:" + x.ledger)}${button("CSV", "loanCSV", "download")}
-    ${S.write && due ? '<button type="button" id="payoffLoan">Pay off loan</button>' : ""}
+    ${S.write && due ? '<button type="button" id="payoffLoan">Pay off loan</button><button type="button" id="prepay">Partial prepayment</button><button type="button" id="refinance">Refinance</button>' : ""}
     ${S.write && due && due.due <= S.today ? '<button type="button" id="payLoan" class="primary">Record installment ' + due.number + "</button>" : ""}</div>
     <p>${due ? "Next due " + due.due + " · NPR " + fmt(due.payment) : "Fully repaid"}</p>
     <div id="loanRows">${loanTable(plan)}</div>`,
     true,
   );
+  if ($("#refinance")) $("#refinance").onclick = () => loanForm(loan);
+  if ($("#prepay"))
+    $("#prepay").onclick = () => {
+      const outstanding = due.principal + due.remaining;
+      financeDialog(
+        "loan_payment",
+        hidden("loan", id) +
+          hidden("installment", due.number) +
+          hidden("partial", "yes") +
+          hidden("balance", (outstanding / 100).toFixed(2)) +
+          '<p class="full">Current balance NPR ' +
+          fmt(outstanding) +
+          ". Enter the actual payment and agreed terms for the remaining principal. This replaces all unpaid installments.</p>" +
+          todayField() +
+          cashField() +
+          amountField("principal", "Principal paid") +
+          amountField("interest", "Interest paid") +
+          select("account", "Interest expense", accounts("Expense"), "5900") +
+          input(
+            "new_rate",
+            "Revised annual %",
+            plan.annual_rate / 100,
+            "number",
+            "max=100",
+          ) +
+          input(
+            "new_months",
+            "Months remaining",
+            plan.rows.filter((r) => !r.doc).length,
+            "number",
+            "max=360",
+          ) +
+          input("next_due", "First revised due date", "", "date") +
+          memoField(false),
+        "Post and reschedule",
+      );
+    };
   const payoff = $("#payoffLoan");
   if (payoff)
     payoff.onclick = () => {
@@ -226,6 +294,8 @@ async function showLoan(id) {
         "loan_payment",
         hidden("loan", id) +
           hidden("installment", due.number) +
+          hidden("expected_due", due.due) +
+          hidden("expected_payment", due.payment) +
           `<p class="full">${esc(x.lender)} · ${esc(x.reference)} · Installment ${due.number} due ${due.due}<br>Principal ${fmt(due.principal)} + interest ${fmt(due.interest)} = NPR ${fmt(due.payment)}. Record only an actual payment.</p>` +
           todayField() +
           cashField() +

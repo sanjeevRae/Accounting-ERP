@@ -103,6 +103,82 @@ class BrowserTests(StaticLiveServerTestCase):
             self.assertFalse(errors)
             browser.close()
 
+    def test_purchase_request_and_goods_receipt(self):
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+        from django.utils.timezone import localdate
+
+        from .engine import create_company, execute
+
+        password = "Example-Secret-739!"
+        owner = User.objects.create_user("manager", password=password)
+        staff = User.objects.create_user("requester", password=password)
+        c = create_company(owner, dict(name="Review", vat=13))
+
+        def post(user, action, **kwargs):
+            return execute(
+                user, c.pk, dict(action=action, key=str(uuid4()), day=str(localdate()), **kwargs)
+            )
+
+        post(owner, "member", username=staff.username, role="Accountant")
+        p = post(
+            owner, "product", name="Supplies", sku="SUP", stock="yes", taxable="yes", unit="pcs"
+        )["id"]
+        supplier = post(owner, "party", kind="supplier", name="Local")["id"]
+        order = post(owner, "order", party=supplier, lines=[dict(product=p, qty=2, price=100)])[
+            "id"
+        ]
+        post(staff, "review", id=order, status="Approved")
+        post(
+            owner, "permissions", username=staff.username, requests_only="yes", department="Supply"
+        )
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=which("chromium"))
+            errors = []
+            for user in (staff, owner):
+                page = browser.new_page()
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.set_default_timeout(8000)
+                page.goto(self.live_server_url)
+
+                def click(dest):
+                    page.locator(f'[data-go="{dest}"]:visible').first.click()
+
+                def submit():
+                    page.locator("form button.primary").click()
+
+                page.fill("[name=username]", user.username)
+                page.fill("[name=password]", password)
+                submit()
+                if user == staff:
+                    click("new:request_goods:")
+                    page.select_option("[name=product]", str(p))
+                    page.fill("[name=qty]", "3")
+                    page.fill("[name=memo]", "Workshop")
+                    submit()
+                    expect(page.locator(".sheet")).to_contain_text("Workshop")
+                    expect(page.locator("[data-go=finance]")).to_have_count(0)
+                else:
+                    click("operations")
+                    click("tab:Orders")
+                    click(f"new:goods_note:{order}")
+                    page.fill("[name=memo]", "Received")
+                    submit()
+                    expect(page.locator("#modal")).to_contain_text("GRN-00001")
+                    click("close")
+                    click(f"new:match_note:{order}")
+                    page.fill("[name=reference]", "B-01")
+                    page.fill("[name=bill_total]", "226")
+                    page.fill("[name=bill_vat]", "26")
+                    submit()
+                    expect(page.locator("#modal")).to_contain_text("Goods note · GRN-00001")
+                    click("close")
+                    expect(page.locator(".sheet")).to_contain_text("Fulfilled")
+                page.close()
+            browser.close()
+            self.assertFalse(errors)
+
     def test_term_loans(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))
@@ -345,7 +421,17 @@ class BrowserTests(StaticLiveServerTestCase):
             click("tab:Bank matches")
             click("new:statement")
             day = page.evaluate("S.today")
-            fill(csv=f"date,reference,amount\\n{day},DEP1,50".replace("\\n", "\n"))
+            page.set_input_files(
+                "#bankCSV",
+                dict(
+                    name="bank.csv",
+                    mimeType="text/csv",
+                    buffer=f"date,reference,debit,credit\n{day},DEP1,,50".encode(),
+                ),
+            )
+            expect(page.locator("[name=csv]")).to_have_value(
+                f"date,reference,debit,credit\n{day},DEP1,,50"
+            )
             submit()
             page.get_by_text("Match", exact=True).click()
             select("entry")
@@ -650,6 +736,18 @@ class BrowserTests(StaticLiveServerTestCase):
             page.get_by_text("Duplicate journal", exact=True).click()
             expect(page.locator("form .summary")).to_contain_text("100.00")
             click("close")
+            click("controls")
+            click("tab:Closing")
+            click("new:valuation:")
+            page.select_option("[name=method]", "provision")
+            fill(rate=10, memo="Review")
+            click("previewAdjustment")
+            expect(page.locator("#adjustPreview")).to_contain_text("Already at target")
+            click("close")
+            click("tab:Tax review")
+            page.fill("[name=pools]", "Equipment,12500,10,100")
+            click("fiscalReview:pools")
+            expect(page.locator("#fiscalResult")).to_contain_text("11,250.00")
             click("inventory")
             click("new:product")
             fill(name="Bag", sku="A1", price=20, units="Case=6", buy=2, free=1)
