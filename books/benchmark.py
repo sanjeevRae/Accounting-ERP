@@ -176,3 +176,26 @@ class RegisterBenchmark(TestCase):
         print(
             f"{connection.vendor} quick ledger 100000 vouchers · {perf_counter() - begin:.2f}s · {response_bytes} bytes"
         )
+
+        from .insights import insights
+
+        begin = perf_counter()
+        report = insights(
+            member,
+            dict(
+                window,
+                report="Statements",
+                prior=str(start - timedelta(days=365)),
+                through=str(start - timedelta(days=1)),
+            ),
+        )
+        bank = next(r for r in report["rows"] if r["code"] == "1010")
+        self.assertEqual((bank["current"], bank["prior"]), (10000000, 0))
+        search = ledger(member, dict(window, register=True, query="LOAD-99"))
+        self.assertEqual(len(search["rows"]), 75)
+        self.assertTrue(search["more"])
+        size = len(JsonResponse(report).content) + len(JsonResponse(search).content)
+        self.assertLess(size, 30000)
+        print(
+            f"{connection.vendor} comparison and search 100000 vouchers · {perf_counter() - begin:.2f}s · {size} bytes"
+        )

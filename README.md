@@ -40,6 +40,8 @@ Demo mode uses `demo.sqlite3`, automatically signs visitors into one shared samp
 
 See the [product comparison and remaining work](docs/product-gap-map.md). The [migration guide](docs/migration.md) covers export profiles for Tally, BUSY, Marg, Swastik and Tigg, Tally XML conversion, opening checkpoints and reversals, and reviewed history jobs. Open **Finance desk → Opening balances → Migration center** and try the [practice migration](docs/import-examples/README.md). Upgrade through migration 0018, deploy matching static files and start the imports worker. For local use, run `python manage.py process_imports --watch` in a second terminal using the same environment as web.
 
+Open [Financial review](docs/financial-review.md) for comparative statements, private schedules, cash scenarios, evidence requests and related-party reporting. The guide also covers paired branch advances, salary revisions, multiple deliveries and production checks.
+
 Open **Books & tax** to select a day book, cash or bank book, ledger, register, stock card, VAT reconciliation, withholding, group balances, cost centres or ratios. See the [accounting review and test plan](docs/accounting-review.md) for comparisons, examples and limitations.
 
 See the [period close and operating guide](docs/closing.md) for overdue interest, allowances, FX revaluation, branch eliminations, BS tax worksheets, goods matching, refinancing and optional email.

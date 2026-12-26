@@ -93,6 +93,7 @@ function checklist(r) {
           "opsTab:Bank matches",
           "opsTab:Registers",
           "openReview",
+          "openPapers",
         ][i],
         esc(name),
         badge(n, n ? "amber" : ""),
@@ -519,8 +520,24 @@ function tradingReport() {
     row[2] += sign * source.tax;
     map.set(name, row);
   }
+  const settled = new Map();
+  for (const d of S.docs) {
+    const t = d.data.commission;
+    if (!t || d.reversed || t.start > rangeTo || t.end < rangeFrom) continue;
+    if (!settled.has(t.username)) settled.set(t.username, []);
+    settled.get(t.username).push(d);
+  }
   const rate = Number(periodOptions.commission);
   const bps = BigInt(rate >= 0 && rate <= 100 ? Math.round(rate * 100) : 0);
+  periodData.commissions = [...staff].map(([operator, [n, v]]) => ({
+    operator,
+    n,
+    v,
+    amount: Number((BigInt(Math.max(0, v)) * bps + 5000n) / 10000n),
+    rate: periodOptions.commission,
+    start: rangeFrom,
+    end: rangeTo,
+  }));
   return (
     sectionTitle("Supplier activity") +
     table(
@@ -545,14 +562,32 @@ function tradingReport() {
     button("Calculate", "commissionCalc") +
     "</div>" +
     table(
-      ["Operator", "Vouchers", "Net sales", "Commission estimate"],
-      [...staff].map(([k, [n, v]]) => [
-        "",
-        esc(k),
-        n,
-        money(v),
-        money(Number((BigInt(Math.max(0, v)) * bps + 5000n) / 10000n)),
-      ]),
+      [
+        "Operator",
+        "Vouchers",
+        "Net sales",
+        "Commission estimate",
+        "Settlement",
+      ],
+      periodData.commissions.map(({ operator, n, v, amount }, i) => {
+        const paid = settled.get(operator) || [];
+        return [
+          "",
+          esc(operator),
+          n,
+          money(v),
+          money(amount),
+          paid.length
+            ? paid
+                .map((d) => button(esc(d.number), "doc:" + d.id, "", "link"))
+                .join("")
+            : ownerOnly() && amount > 0
+              ? S.company.lock >= rangeTo
+                ? button("Settle", "settleCommission:" + i)
+                : "Select a locked period"
+              : "",
+        ];
+      }),
     ) +
     sectionTitle("Foreign invoices · NPR carrying values") +
     table(
@@ -610,6 +645,49 @@ function periodCommand(key, arg) {
       rangeTo = end;
       Object.assign(periodOptions, { materiality: threshold, size, seed });
       render();
+      break;
+    }
+    case "settleCommission": {
+      const r = periodData?.commissions?.[arg];
+      if (
+        !r ||
+        r.rate !== $("[name=commission]").value ||
+        r.start !== $("[name=startReview]").value ||
+        r.end !== $("[name=endReview]").value
+      ) {
+        toast("Run the checks and recalculate first.");
+        break;
+      }
+      financialForm(
+        "Pay sales commission",
+        "commission",
+        ["start", "end", "operator", "rate"]
+          .map((k) => hidden(k, r[k]))
+          .join("") +
+          '<p class="full">' +
+          esc(r.operator) +
+          " · " +
+          esc(r.start) +
+          " to " +
+          esc(r.end) +
+          " · " +
+          esc(r.rate) +
+          "% of NPR " +
+          fmt(r.v) +
+          ". Verify withholding and any amounts already paid through payroll.</p>" +
+          todayField() +
+          cashField() +
+          select("account", "Expense ledger", accounts("Expense")) +
+          input(
+            "amount",
+            "Gross commission (NPR)",
+            (r.amount / 100).toFixed(2),
+            "number",
+            "readonly",
+          ) +
+          tdsField(),
+        "Post expense",
+      );
       break;
     }
     case "commissionCalc": {

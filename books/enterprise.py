@@ -130,6 +130,13 @@ def leave_used(c, employee, year):
     )
 
 
+def entitlement(link, year, today):
+    if not link.monthly:
+        return link.allowance
+    # Whole days available at the start of each AD month. No borrowing from future years.
+    return link.allowance * today.month // 12 if year == today.year else 0
+
+
 @transaction.atomic
 def leave(user, data):
     c = Company.objects.select_for_update().get(pk=data["cid"])
@@ -139,7 +146,9 @@ def leave(user, data):
     require(
         start >= localdate()
         and start.year == end.year
-        and 0 < days <= link.allowance - leave_used(c, link.employee, start.year),
+        and 0
+        < days
+        <= entitlement(link, start.year, localdate()) - leave_used(c, link.employee, start.year),
         "Check dates and available leave in this calendar year.",
     )
     require(
@@ -179,7 +188,8 @@ def portal_state(user):
             docs = docs.filter(kind="payroll", data__employee=link.employee_id)
             row.update(
                 name=link.employee.name,
-                leave=link.allowance - leave_used(c, link.employee, localdate().year),
+                leave=entitlement(link, localdate().year, localdate())
+                - leave_used(c, link.employee, localdate().year),
                 requests=list(
                     c.approval_set.filter(
                         author=user, kind="Leave", details__employee=link.employee_id
@@ -301,10 +311,25 @@ def enterprise(c, member, data):
         require(key in ("employee", "party"), "Select a profile.")
         allowance = amount(data.get("allowance"), 1)
         require(allowance <= 366, "Check annual leave.")
+        monthly = key == "employee" and data.get("monthly") == "yes"
+        if key == "employee":
+            employee = fetch(Employee, c, pk)
+            require(
+                not c.portal_set.filter(employee=employee).exclude(user=person).exists(),
+                "This employee already has a portal login.",
+            )
+            today = localdate()
+            limit = allowance * today.month // 12 if monthly else allowance
+            require(
+                leave_used(c, employee, today.year) <= limit
+                and leave_used(c, employee, today.year + 1) <= (0 if monthly else allowance),
+                "Leave already requested exceeds the new entitlement.",
+            )
         c.portal_set.update_or_create(
             user=person,
             defaults=dict(
-                employee=fetch(Employee, c, pk) if key == "employee" else None,
+                employee=employee if key == "employee" else None,
+                monthly=monthly,
                 party=fetch(Party, c, pk) if key == "party" else None,
                 allowance=allowance,
             ),
@@ -471,7 +496,9 @@ def combined(user, data):
         cols[r.pop("account__code")].update({k: v or 0 for k, v in r.items()})
     # Worksheet only. A balanced intercompany entry changes the group result
     # without altering any branch's statutory books.
-    eliminations = []
+    from .branches import DUE, eliminate
+
+    eliminations = eliminate(entries, cols, ids, start, before)
     for line in field(data, "eliminations", 6000, False).splitlines():
         parts = [v.strip() for v in line.split(",", 3)]
         require(
@@ -480,7 +507,13 @@ def combined(user, data):
         dr, cr, raw, note = parts
         value = amount(raw)
         require(
-            len(ids) > 1 and value and dr != cr and dr in cols and cr in cols,
+            len(ids) > 1
+            and value
+            and dr != cr
+            and dr in cols
+            and cr in cols
+            and dr not in DUE
+            and cr not in DUE,
             "Check branch selection, ledger codes and amounts.",
         )
         for code, n in ((dr, value), (cr, -value)):

@@ -281,7 +281,7 @@ def state(request, data):
         ]
         result["members"] = list(c.membership_set.values("user__username", "role", "access"))
         result["links"] = list(
-            c.portal_set.values("user__username", "employee_id", "party_id", "allowance")
+            c.portal_set.values("user__username", "employee_id", "party_id", "allowance", "monthly")
         )
         result["batches"] = [
             dict(
@@ -347,7 +347,13 @@ def audit_page(m, before=None):
                 message=e["message"]
                 if m.role == "Owner"
                 or not e["message"].startswith(
-                    ("Added employee", "Posted SAL-", "Posted EMP-", "Recorded attendance")
+                    (
+                        "Revised pay",
+                        "Added employee",
+                        "Posted SAL-",
+                        "Posted EMP-",
+                        "Recorded attendance",
+                    )
                 )
                 else "Payroll activity",
             )
@@ -468,6 +474,19 @@ def api(request):
                 authorized(request, enrolling=action in ("begin_mfa", "confirm_mfa")),
                 "Session expired. Reload to sign in.",
             )
+            if action in ("insights", "material_plan"):
+                from .insights import insights
+                from .inventory import material_plan
+
+                m = (
+                    book_memberships(request.user)
+                    .select_related("company")
+                    .get(company_id=data["cid"])
+                )
+                require(data.get("scope") == scope(m), "Access changed. Reload the workspace.")
+                return JsonResponse(
+                    material_plan(m, data) if action == "material_plan" else insights(m, data)
+                )
             if action == "compare_close":
                 from .validation import compare
 
@@ -508,6 +527,10 @@ def api(request):
 
                 m = request.user.membership_set.get(company_id=data["cid"], role="Owner")
                 return JsonResponse(calculate(m.company, data))
+            if action == "branch_banks":
+                from .branches import banks
+
+                return JsonResponse({"banks": banks(request.user, data["cid"])})
             if action == "branch_history":
                 from .enterprise import worksheets
 

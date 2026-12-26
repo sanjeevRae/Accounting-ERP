@@ -45,7 +45,13 @@ def portfolio(user, data):
 
 def snapshot(c, day):
     if c.preferences.get("resolve_before_close"):
+        from .insights import unresolved
         from .review import OPEN_STATES, reviewed
+
+        require(
+            not unresolved(c, day).exists(),
+            "Resolve open audit tasks in Financial review before closing.",
+        )
 
         require(
             not reviewed(c)

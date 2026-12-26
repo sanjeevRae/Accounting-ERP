@@ -361,6 +361,7 @@ def finance(c, user, role, action, data):
                     fund_revision=data.get("fund_revision"),
                     cash=data.get("cash"),
                     employee=row["employee"],
+                    pay_version=row.get("pay_version"),
                     amount=row.get("amount"),
                     tds=row.get("tds"),
                     **{

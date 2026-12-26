@@ -124,7 +124,8 @@ def earnings(c, employee, period, data, info):
     deduction = totals["unpaid"] * amount(data.get("day_rate"))
     bonus = amount(data.get("bonus"))
     allowances = amount(data.get("allowances"))
-    gross = employee.salary + overtime + bonus + allowances - deduction
+    basic = salary_at(employee, start)
+    gross = basic + overtime + bonus + allowances - deduction
     require(0 < gross <= LIMIT, "Check salary and deductions.")
     require(
         gross == amount(data.get("amount")),
@@ -132,7 +133,7 @@ def earnings(c, employee, period, data, info):
     )
     info.update(
         earnings=dict(
-            basic=employee.salary,
+            basic=basic,
             overtime=overtime,
             bonus=bonus,
             allowances=allowances,
@@ -187,3 +188,67 @@ def paid_month(c, employee, start, end):
         )
         .exists()
     )
+
+
+def salary_at(employee, start):
+    salary = employee.salary
+    for rev in reversed(employee.revisions):
+        if rev["effective"] <= str(start):
+            break
+        salary = rev["before"]
+    return salary
+
+
+def revise(c, data):
+    import nepali_datetime as bs
+    from django.utils.timezone import localdate
+
+    from .engine import fetch, field
+    from .models import Employee
+
+    employee = fetch(Employee, c, data.get("employee"))
+    calendar = data.get("calendar", "AD")
+    start, _ = salary_window(field(data, "period", 7), calendar)
+    value = amount(data["salary"])
+    require(
+        value
+        and value != employee.salary
+        and str(data.get("pay_version")) == str(len(employee.revisions)),
+        "Check the revised salary and current version.",
+    )
+    require(
+        start <= localdate()
+        and (not c.lock or start > c.lock)
+        and (not employee.revisions or employee.revisions[-1]["effective"] < str(start)),
+        "Choose a later effective month in the open period through today.",
+    )
+    for p in (
+        c.document_set.filter(kind="payroll", data__employee=employee.pk, reversal__isnull=True)
+        .values_list("data", flat=True)
+        .iterator()
+    ):
+        require(
+            salary_window(p["period"], p.get("calendar", "AD"))[1] < start,
+            "Salary already posted for this or a later month.",
+        )
+
+    # Apply the new salary to the first full month of either calendar.
+    def threshold(d):
+        y, m = d.year, d.month
+        if d.day > 1:
+            y, m = y + int(m == 12), m % 12 + 1
+        return f"{y:04}-{m:02}"
+
+    employee.revisions.append(
+        dict(
+            effective=str(start),
+            before=employee.salary,
+            after=value,
+            AD=threshold(start),
+            BS=threshold(bs.date.from_datetime_date(start)),
+            reason=field(data, "reason", 250),
+        )
+    )
+    employee.salary = value
+    employee.save(update_fields=["salary", "revisions"])
+    return f"Revised pay · #{employee.pk} · {start}", {}

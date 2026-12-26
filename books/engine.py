@@ -70,6 +70,8 @@ CHART = {
     },
 }
 CONTROL = {
+    "BRREC",
+    "BRPAY",
     "GRNI",
     "SHIPPED",
     "INTREC",
@@ -339,6 +341,8 @@ def post(
     valuation=None,
     delivery=False,
     note=None,
+    commission=None,
+    branch=None,
 ):
     from .inventory import (
         apply_reservation,
@@ -362,7 +366,7 @@ def post(
     moves = []
     entries = []
     allocations = []
-    info = {}
+    info = {"branch": branch} if branch else {}
     warehouse = field(data, "warehouse", 60, False) or "Main"
     require(c.warehouse_set.filter(name=warehouse).exists(), "Unknown warehouse.")
     if data.get("project"):
@@ -828,6 +832,11 @@ def post(
                 not paid_month(c, employee, start, end),
                 "Salary already paid for this month.",
             )
+            if employee.revisions:
+                require(
+                    str(data.get("pay_version")) == str(len(employee.revisions)),
+                    "Pay terms changed. Reload and review salary.",
+                )
             if data.get("use_attendance") == "yes":
                 from .payroll import earnings
 
@@ -843,6 +852,8 @@ def post(
         require(memo, "Add a description.")
         base = total
         if kind == "expense":
+            if commission:
+                info["commission"] = commission
             pricing = data.get("pricing", "none")
             require(pricing in ("none", "exclusive", "inclusive"), "Select expense VAT treatment.")
             if pricing != "none":
@@ -871,12 +882,21 @@ def post(
     elif kind == "journal":
         require(not c.review_journals or approved or schedule, "Submit this journal for review.")
         require(memo, "Enter a journal description.")
-        entries, total = journal_lines(c, data)
+        if branch:
+            total = data["amount"]
+            change = total if (branch["code"] == "BRREC") != bool(branch["root"]) else -total
+            entries = [(branch["code"], change), (cash, -change)]
+        else:
+            entries, total = journal_lines(c, data)
         if schedule:
             info.update(schedule=schedule.pk, installment=schedule.posted + 1)
     else:
         require(kind == "reversal", "Use approved order fulfillment.")
         original = fetch(Document, c, data.get("original"))
+        require(
+            branch or not original.data.get("branch"),
+            "Reverse both journals in Control desk → Branches.",
+        )
         require(
             not c.cheque_set.filter(bill=original, status="Pending").exists(),
             "Resolve pending cheques first.",
@@ -927,6 +947,14 @@ def post(
                 "Reverse dependent loan repayments first.",
             )
         if original.kind in ("goods_in", "goods_out"):
+            require(
+                not c.document_set.filter(
+                    data__dispatch_order=original.data["dispatch_order"], pk__gt=original.pk
+                )
+                .filter(Q(reversal__isnull=True) | Q(reversal__day__gt=day))
+                .exists(),
+                "Reverse the most recent goods note first.",
+            )
             require(
                 not c.document_set.filter(data__note=original.pk)
                 .filter(Q(reversal__isnull=True) | Q(reversal__day__gt=day))
@@ -1096,14 +1124,19 @@ def post(
 
 @transaction.atomic
 def execute(user, cid, data):
-    c = Company.objects.select_for_update().get(pk=cid)
+    from . import branches
+
+    action = field(data, "action", 24)
+    if action in branches.ACTIONS:
+        c, peer = branches.lock(user, cid, data)
+    else:
+        c = Company.objects.select_for_update().get(pk=cid)
     member = Membership.objects.get(company=c, user=user)
     role = member.role
     if "queued_shift" in data:
         from .checkpoint import scope
 
         require(data.get("queued_scope") == scope(member), "Sign in with the original account.")
-    action = field(data, "action", 24)
     if member.access.get("requests_only"):
         require(action == "request_goods", "Your access is limited to purchase requests.")
     from .checkpoint import COUNTER_ACTIONS
@@ -1111,7 +1144,16 @@ def execute(user, cid, data):
     require(
         role in ("Owner", "Accountant")
         or (
-            role == "Auditor" and action in ("voucher_review", "period_decision", "confirm_balance")
+            role == "Auditor"
+            and action
+            in (
+                "voucher_review",
+                "period_decision",
+                "confirm_balance",
+                "workpaper",
+                "save_layout",
+                "delete_layout",
+            )
         )
         or (role == "Cashier" and action in COUNTER_ACTIONS),
         "Read-only account.",
@@ -1128,6 +1170,8 @@ def execute(user, cid, data):
     from .operations import operate, operations
 
     if action in (
+        "commission",
+        "revise_pay",
         "valuation",
         "interest_run",
         "mail_invoice",
@@ -1159,7 +1203,17 @@ def execute(user, cid, data):
             data.get("expected_shift") and data.get("expected_drawer") is not None,
             "Review the register count.",
         )
-    if action == "retain_worksheet":
+    if action in ("workpaper", "save_layout", "delete_layout"):
+        from .insights import layout, record
+
+        message, result = (record if action == "workpaper" else layout)(member, data)
+    elif action in branches.ACTIONS:
+        message, result = branches.transfer(user, c, peer, data, key, digest)
+    elif action == "commission":
+        from .insights import commission
+
+        message, result = commission(member, data)
+    elif action == "retain_worksheet":
         from .enterprise import retain_worksheet
 
         message, result = retain_worksheet(member, data)
@@ -1307,6 +1361,10 @@ def execute(user, cid, data):
             company=c, year=year, account=expense, defaults={"amount": value}
         )
         message = f"Set {year} budget for {expense.code} to NPR {value / 100:,.2f}"
+    elif action == "revise_pay":
+        from .payroll import revise
+
+        message, result = revise(c, data)
     elif action == "employee":
         employee = Employee.objects.create(
             company=c,
@@ -1400,6 +1458,10 @@ def execute(user, cid, data):
     else:
         doc = post(c, user, action, data, counter=role == "Cashier")
         if doc.kind == "reversal":
+            require(
+                role == "Owner" or not doc.reversal_of.data.get("commission"),
+                "Only owners can reverse a commission.",
+            )
             require(
                 role == "Owner"
                 or not (

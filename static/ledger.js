@@ -39,17 +39,34 @@ function ledgerDesk() {
     '<article class="sheet"><div class="bar">' +
     input("quickStart", "From", S.fy, "date") +
     input("quickEnd", "Through", S.today, "date") +
-    button("Refresh", "quickRun", "refresh-cw", "primary") +
+    button("Accounts", "quickRun", "refresh-cw", "primary") +
+    (limited
+      ? ""
+      : input(
+          "quickQuery",
+          "Voucher, contact, type or memo",
+          "",
+          "search",
+          "maxlength=100",
+          true,
+        ) + button("Find vouchers", "quickFind", "search")) +
     button("Page CSV", "quickCSV", "download") +
     '</div><div id="quickBody" aria-live="polite"></div></article></section>';
   icons();
   runLedger();
 }
-function runLedger() {
+function runLedger(register = false) {
   const a = $("[name=quickStart]"),
     b = $("[name=quickEnd]");
   if (!a.reportValidity() || !b.reportValidity()) return;
-  loadLedger({ start: a.value, end: b.value, account: "", pages: [null] });
+  loadLedger({
+    start: a.value,
+    end: b.value,
+    account: "",
+    pages: [null],
+    register,
+    query: register ? $("[name=quickQuery]").value : "",
+  });
 }
 async function loadLedger(next) {
   const box = $("#quickBody");
@@ -58,9 +75,11 @@ async function loadLedger(next) {
   bookPage = null;
   box.textContent = "Loading ledger…";
   try {
-    const { start, end, through, account, pages } = next;
+    const { start, end, through, account, pages, register, query } = next;
     const data = await api({
       action: "ledger_page",
+      register,
+      query,
       cid: d.cid,
       start,
       end,
@@ -75,9 +94,11 @@ async function loadLedger(next) {
       more: data.more,
       rows: data.rows,
     };
-    const title = account
-      ? esc(account + " · " + next.name)
-      : "Accounts with postings";
+    const title = register
+      ? "Vouchers · " + esc(query || "All")
+      : account
+        ? esc(account + " · " + next.name)
+        : "Accounts with postings";
     box.innerHTML =
       '<div class="bar">' +
       (account ? button("Accounts", "quickBack", "arrow-left") : "") +
@@ -94,39 +115,67 @@ async function loadLedger(next) {
         : "") +
       (data.more ? button("Next", "quickNext", "chevron-right") : "") +
       "</div>" +
-      (account
+      (register
         ? table(
-            ["Date", "Voucher", "Type", "Debit", "Credit"],
-            data.rows.map(([day, no, k, v]) => [
+            [
+              "Date",
+              "Voucher",
+              "Type",
+              "Contact",
+              "Memo",
+              "VAT",
+              "Total",
+              "Status",
+            ],
+            data.rows.map((r) => [
               "",
-              esc(day),
-              esc(no),
-              esc(kinds[k] || k),
-              money(Math.max(v, 0)),
-              money(Math.max(-v, 0)),
+              esc(r.day),
+              esc(r.number),
+              esc(kinds[r.kind] || r.kind),
+              esc(r.party__name),
+              '<div class="paperText">' + esc(r.memo) + "</div>",
+              money(r.tax),
+              money(r.total),
+              r.reversed
+                ? badge("Reversed", "amber")
+                : r.reversal_of__number
+                  ? "Reverses " + esc(r.reversal_of__number)
+                  : "",
             ]),
           )
-        : table(
-            [
-              "Code",
-              "Ledger",
-              "Class",
-              "Opening",
-              "Debit",
-              "Credit",
-              "Closing",
-            ],
-            data.rows.map((r, i) => [
-              "quickAccount:" + i,
-              esc(r.account__code),
-              esc(r.account__name),
-              esc(r.account__kind),
-              signedMoney(r.opening),
-              money(r.debit),
-              money(-r.credit),
-              signedMoney(r.balance),
-            ]),
-          ));
+        : account
+          ? table(
+              ["Date", "Voucher", "Type", "Debit", "Credit"],
+              data.rows.map(([day, no, k, v]) => [
+                "",
+                esc(day),
+                esc(no),
+                esc(kinds[k] || k),
+                money(Math.max(v, 0)),
+                money(Math.max(-v, 0)),
+              ]),
+            )
+          : table(
+              [
+                "Code",
+                "Ledger",
+                "Class",
+                "Opening",
+                "Debit",
+                "Credit",
+                "Closing",
+              ],
+              data.rows.map((r, i) => [
+                "quickAccount:" + i,
+                esc(r.account__code),
+                esc(r.account__name),
+                esc(r.account__kind),
+                signedMoney(r.opening),
+                money(r.debit),
+                money(-r.credit),
+                signedMoney(r.balance),
+              ]),
+            ));
     icons();
   } catch (e) {
     box.textContent = e.message;
@@ -138,8 +187,8 @@ function ledgerCommand(key, arg) {
     return true;
   }
   if (!S.ledgerDesk) return false;
-  if (key === "quickRun") {
-    runLedger();
+  if (key === "quickRun" || key === "quickFind") {
+    runLedger(key === "quickFind");
     return true;
   }
   if (!bookPage) return false;

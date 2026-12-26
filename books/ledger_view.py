@@ -39,6 +39,9 @@ def ledger(member, data):
     c = member.company
     start, end = read_day(data.get("start")), read_day(data.get("end"))
     require(start <= end <= localdate(), "Choose a valid period through today.")
+    if data.get("register"):
+        require(not member.access.get("requests_only"), "Voucher search unavailable.")
+        return voucher_page(c, start, end, data)
     code = field(data, "account", 12, False)
     lines = Entry.objects.filter(account__company=c, document__company=c, document__day__lte=end)
     if projects:
@@ -100,4 +103,59 @@ def ledger(member, data):
         rows=[[day, no, kind, value] for day, _, no, kind, value in rows[:LIMIT]],
         through=through,
         more=rows[LIMIT - 1][:2] if len(rows) > LIMIT else None,
+    )
+
+
+def voucher_page(c, start, end, data):
+    """Bounded public voucher fields. Do not search hidden payroll text or raw JSON."""
+    query = field(data, "query", 100, False)
+    docs = (
+        c.document_set.filter(day__range=(start, end))
+        .exclude(kind__in=PRIVATE)
+        .exclude(reversal_of__kind__in=PRIVATE)
+    )
+    through = data.get("through")
+    if through is None:
+        through = docs.aggregate(v=Max("id"))["v"] or 0
+    require(type(through) is int and 0 <= through < 2**53, "Invalid cutoff.")
+    docs = docs.filter(pk__lte=through)
+    if query:
+        docs = docs.filter(
+            Q(number__icontains=query)
+            | Q(party__name__icontains=query)
+            | Q(memo__icontains=query)
+            | Q(kind__icontains=query)
+        )
+    after = data.get("after")
+    if after is not None:
+        require(
+            isinstance(after, list)
+            and len(after) == 2
+            and type(after[1]) is int
+            and 0 < after[1] <= through,
+            "Invalid page.",
+        )
+        day = read_day(after[0])
+        docs = docs.filter(Q(day__lt=day) | Q(day=day, id__lt=after[1]))
+    rows = list(
+        docs.order_by("-day", "-id").values(
+            "id",
+            "day",
+            "number",
+            "kind",
+            "memo",
+            "party__name",
+            "tax",
+            "total",
+            "reversal_of__number",
+            "reversal__id",
+        )[: LIMIT + 1]
+    )
+    for row in rows:
+        undo = row.pop("reversal__id")
+        row["reversed"] = bool(undo and undo <= through)
+    return dict(
+        rows=rows[:LIMIT],
+        through=through,
+        more=[str(rows[LIMIT - 1]["day"]), rows[LIMIT - 1]["id"]] if len(rows) > LIMIT else None,
     )

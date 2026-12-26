@@ -235,6 +235,82 @@ class PostingTests(TestCase):
         self.do("credit", against=doc.pk, product=p, qty=1, lot="SN1", memo="Return")
         self.reconcile()
 
+    def test_paired_transfers_and_consolidation(self):
+        from .enterprise import combined
+
+        other = create_company(self.user, dict(name="Warehouse"))
+        yesterday = str(localdate() - timedelta(days=1))
+        transfer = dict(
+            key=str(uuid4()),
+            peer=other.pk,
+            bank="1010",
+            peer_bank="1010",
+            amount=100,
+            day=yesterday,
+            memo="Warehouse funding",
+            reference="WIRE1",
+            action="branch_transfer",
+        )
+
+        def combined_due(ids, end):
+            group = combined(self.user, dict(branches=ids, start=end, end=end))
+            return {r["code"]: r["closing"] for r in group["rows"]}
+
+        other.review_journals = True
+        other.save()
+        with self.assertRaisesRegex(ValueError, "journal review"):
+            execute(self.user, self.c.pk, transfer)
+        other.review_journals = False
+        other.save()
+        with self.assertRaisesRegex(ValueError, "bank"):
+            execute(self.user, self.c.pk, dict(transfer, peer_bank="1000"))
+        self.assertFalse(self.c.document_set.exists())
+        self.assertFalse(self.c.account_set.filter(code="BRREC").exists())
+        result = execute(self.user, self.c.pk, transfer)
+        self.assertEqual(execute(self.user, self.c.pk, transfer), result)
+        doc = self.c.document_set.get()
+        peer = other.document_set.get()
+        self.assertEqual(doc.entries.get(account__code="BRREC").amount, 10000)
+        self.assertEqual(peer.entries.get(account__code="BRPAY").amount, -10000)
+        with self.assertRaisesRegex(ValueError, "both journals"):
+            self.reverse(doc)
+        with self.assertRaisesRegex(ValueError, "reference"):
+            execute(self.user, self.c.pk, dict(transfer, key=str(uuid4())))
+        with self.assertRaisesRegex(ValueError, "control"):
+            self.do(
+                "journal",
+                memo="Bypass",
+                lines=[dict(account="BRREC", debit=10), dict(account="1010", credit=10)],
+            )
+        both = [self.c.pk, other.pk]
+        self.assertEqual(combined_due([self.c.pk], self.day)["BRREC"], 10000)
+        self.assertEqual(combined_due(both, self.day)["BRREC"], 0)
+        self.assertEqual(combined_due(both, yesterday)["BRPAY"], 0)
+        repay = dict(
+            peer=other.pk, original=doc.pk, bank="1010", peer_bank="1010", memo="Repayment"
+        )
+        pay = self.do("branch_repay", **repay, reference="WIRE2")
+        self.assertEqual(combined_due([self.c.pk], self.day)["BRREC"], 0)
+        with self.assertRaisesRegex(ValueError, "settled"):
+            self.do("branch_repay", **repay, reference="WIRE3")
+        with self.assertRaisesRegex(ValueError, "settled"):
+            self.do("branch_reverse", **repay, reference="WIRE4")
+        self.do(
+            "branch_reverse", peer=other.pk, original=pay.pk, memo="Bank error", reference="WIRE5"
+        )
+        self.assertEqual(combined_due([self.c.pk], self.day)["BRREC"], 10000)
+        self.do("branch_reverse", **repay, reference="WIRE6")
+        self.assertEqual(combined_due([other.pk], self.day)["BRPAY"], 0)
+        self.reconcile()
+        other.lock = localdate()
+        other.save()
+        with self.assertRaisesRegex(ValueError, "locked"):
+            execute(self.user, self.c.pk, dict(transfer, key=str(uuid4()), reference="WIRE7"))
+        self.assertEqual(self.c.document_set.count(), 4)
+        other.membership_set.update(role="Accountant")
+        with self.assertRaisesRegex(ValueError, "Owner access"):
+            execute(self.user, self.c.pk, transfer)
+
     def test_branch_elimination_worksheet(self):
         from .enterprise import combined
 
@@ -2629,6 +2705,333 @@ class PostingTests(TestCase):
         self.assertEqual(preview["net"], 450000)
         self.do("fiscal_close", token_id=preview["token"], confirm=preview["day"])
         self.assertEqual(self.balance("3100"), -450000)
+        from .insights import comparison, trends
+
+        rows = {row["code"]: row for row in comparison(self.c, start, end, start, start)}
+        self.assertEqual(rows["4000"]["current"], 600000)
+        self.assertEqual(rows["3100"]["current"], 450000)
+        self.assertEqual(rows[""]["current"], 0)
+        self.assertEqual(rows[""]["prior"], 37500)
+        self.assertEqual(sum(row[-1] for row in trends(self.c, start, end)), 450000)
+        self.reconcile()
+
+    def test_salary_changes_and_earned_leave(self):
+        from datetime import date
+        from unittest.mock import patch
+
+        from .enterprise import leave, portal_state
+
+        self.do("employee", code="A", department="Sales", name="Team", salary=10000)
+        employee = self.c.employee_set.get().id
+        args = dict(employee=employee, reason="Annual raise", salary=12000)
+        self.do("revise_pay", **args, period="2024-03", pay_version=0)
+        with self.assertRaisesRegex(ValueError, "version"):
+            self.do("revise_pay", **args, period="2024-04", pay_version=0)
+        for period, salary in [("2024-02", 10000), ("2024-04", 12000)]:
+            self.do("attendance", employee=employee, day=period + "-01", status="Present")
+            pay = dict(employee=employee, period=period, amount=salary, use_attendance="yes")
+            with self.assertRaisesRegex(ValueError, "Pay terms changed"):
+                self.do("payroll", **pay)
+            doc = self.do("payroll", **pay, pay_version=1)
+            self.assertEqual(doc.data["earnings"]["basic"], salary * 100)
+        with self.assertRaisesRegex(ValueError, "already posted"):
+            self.do("revise_pay", **{**args, "salary": 15000}, period="2024-04", pay_version=1)
+        user = User.objects.create_user("worker")
+        portal = dict(username=user.username, profile=f"employee-{employee}", monthly="yes")
+        with patch("books.enterprise.localdate", return_value=date(2025, 3, 1)):
+            self.do("portal", **portal, allowance=18)
+            self.assertEqual(portal_state(user)[0]["leave"], 4)
+            leave(user, dict(cid=self.c.pk, start="2025-03-02", end="2025-03-05", memo="Trip"))
+            with self.assertRaisesRegex(ValueError, "available leave"):
+                leave(user, dict(cid=self.c.pk, start="2025-12-01", end="2025-12-01", memo="Trip"))
+            with self.assertRaisesRegex(ValueError, "entitlement"):
+                self.do("portal", **portal, allowance=12)
+        with patch("books.enterprise.localdate", return_value=date(2025, 4, 1)):
+            self.assertEqual(portal_state(user)[0]["leave"], 2)
+        self.reconcile()
+
+    def test_manufacturing_shortage_preview(self):
+        from .inventory import material_plan
+
+        self.buy()
+        output = self.do("product", name="Pack", sku="P", stock="yes", unit="box")["id"]
+        recipe = self.do(
+            "recipe", output=output, outputQty=1, lines=[dict(product=self.item, qty=2)]
+        )["id"]
+        m = self.c.membership_set.get()
+        data = dict(day=self.day, warehouse="Main", recipe=recipe, outputQty=4, overhead=20)
+        self.assertEqual(material_plan(m, data)["cost"], 34000)
+        self.do(
+            "reserve",
+            party=self.customer,
+            product=self.item,
+            warehouse="Main",
+            until=self.day,
+            qty=3,
+        )
+        plan = material_plan(m, data)
+        self.assertIsNone(plan["cost"])
+        self.assertEqual(plan["rows"][0][3:7], [8000, 10000, 3000, 1000])
+        self.assertEqual(self.c.document_set.count(), 1)
+        m.access = {"requests_only": True}
+        with self.assertRaisesRegex(ValueError, "access"):
+            material_plan(m, data)
+
+    def test_search_pages_and_access(self):
+        from unittest.mock import patch
+
+        from .checkpoint import scope
+        from .ledger_view import ledger
+
+        member = self.c.membership_set.get()
+        args = dict(register=True, start=self.day, end=self.day)
+        self.buy()
+        bill = self.sale()
+        pay = self.do("payroll", amount=500, memo="Secret")
+        self.reverse(pay)
+        self.assertEqual(ledger(member, dict(**args, query="Secret"))["rows"], [])
+        self.assertEqual(
+            ledger(member, dict(**args, query="CUSTOMER"))["rows"][0]["number"], bill.number
+        )
+        with patch("books.ledger_view.LIMIT", 1):
+            first = ledger(member, args)
+            self.sale()
+            second = ledger(member, dict(**args, after=first["more"], through=first["through"]))
+            self.assertEqual(second["rows"][0]["kind"], "purchase")
+            self.assertIsNone(second["more"])
+        self.client.force_login(self.user)
+        payload = dict(action="insights", report="Monthly", cid=self.c.pk, **args)
+        self.assertEqual(
+            self.client.post("/api/", payload, content_type="application/json").status_code, 400
+        )
+        payload["scope"] = scope(member)
+        self.assertEqual(
+            self.client.post("/api/", payload, content_type="application/json").status_code, 200
+        )
+        member.access = {"requests_only": True}
+        with self.assertRaises(ValueError):
+            ledger(member, args)
+
+    def test_locked_sales_commission_and_tds(self):
+        day = str(localdate() - timedelta(days=1))
+        self.do(
+            "purchase",
+            day=day,
+            party=self.supplier,
+            reference="B",
+            lines=[dict(product=self.item, qty=5, price=20)],
+        )
+        sale = self.do(
+            "sale", day=day, party=self.customer, lines=[dict(product=self.item, qty=4, price=100)]
+        )
+        accountant = User.objects.create_user("staff")
+        self.do("member", username=accountant.username, role="Accountant")
+
+        def as_staff(action, **kwargs):
+            return execute(
+                accountant, self.c.pk, dict(key=str(uuid4()), action=action, day=day, **kwargs)
+            )
+
+        as_staff("credit", against=sale.id, product=self.item, qty=1, memo="Return")
+        args = dict(
+            start=day,
+            end=day,
+            operator=self.user.username,
+            rate="7.5",
+            cash="1010",
+            account="5900",
+            tds_rate="10",
+        )
+        with self.assertRaisesRegex(ValueError, "locked sales"):
+            self.do("commission", **args, amount="22.50")
+        self.do("lock", day=day)
+        with self.assertRaisesRegex(ValueError, "net sales"):
+            self.do("commission", **args, amount=30)
+        with self.assertRaisesRegex(ValueError, "owner"):
+            as_staff("commission", **args, amount="22.50")
+        doc = self.do("commission", **args, amount="22.50")
+        self.assertEqual(
+            (doc.data["commission"]["basis"], doc.total, doc.data["tds"]), (30000, 2250, 225)
+        )
+        self.assertEqual(self.balance("1010"), -2025)
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            self.do("commission", **args, amount="22.50")
+        self.reverse(doc)
+        self.do("commission", **args, amount="22.50")
+        self.reconcile()
+
+    def test_forecast_includes_term_loan(self):
+        from .insights import forecast
+
+        loan = self.do("loan", **self.loan_terms())
+        weekly = forecast(self.c, {})["rows"]
+        self.assertEqual(weekly[0][4], 102000)
+        self.do(
+            "loan_payment",
+            loan=loan.pk,
+            day="2024-01-31",
+            installment=1,
+            account="5900",
+            cash="1010",
+            memo="Paid",
+        )
+        self.assertEqual(forecast(self.c, {})["rows"][0][4], 67667)
+
+    def test_multiple_shipments_and_rounding(self):
+        reviewer = User.objects.create_user("reviewer")
+        self.do("member", username=reviewer.username, role="Accountant")
+        for party in (self.supplier, self.customer):
+            order = self.do(
+                "order", party=party, lines=[dict(product=self.item, qty=1, price="100.03")]
+            )["id"]
+            execute(
+                reviewer,
+                self.c.pk,
+                dict(key=str(uuid4()), action="review", id=order, status="Approved"),
+            )
+
+            def move(q):
+                return self.do("goods_note", id=order, memo="Physical", deliver={str(self.item): q})
+
+            first = move("0.5")
+            with self.assertRaisesRegex(ValueError, "remaining"):
+                move("0.501")
+            second = move("0.5")
+            with self.assertRaisesRegex(ValueError, "most recent"):
+                self.reverse(first)
+
+            def invoice(note):
+                return self.do(
+                    "match_note",
+                    id=order,
+                    note=note.pk,
+                    bill_total=note.data["gross"] / 100,
+                    bill_vat=note.data["expected_tax"] / 100,
+                    reference=f"B{note.pk}",
+                )
+
+            with self.assertRaisesRegex(ValueError, "goods note"):
+                invoice(second)
+            a = invoice(first)
+            b = invoice(second)
+            self.assertEqual(a.total + b.total, 11303)
+            self.assertEqual(a.tax + b.tax, 1300)
+            self.assertFalse(a.moves.exists() or b.moves.exists())
+            self.reverse(b)
+            with self.assertRaisesRegex(ValueError, "remaining"):
+                move("0.1")
+            self.reverse(second)
+            invoice(move("0.5"))
+            self.assertEqual(self.c.order_set.get(pk=order).status, "Fulfilled")
+            self.reconcile()
+
+    def test_financial_schedules_and_collection_assumptions(self):
+        from .insights import insights
+
+        m = self.c.membership_set.get()
+        yesterday = str(localdate() - timedelta(days=1))
+        self.buy()
+        sale = self.sale(2)
+        receipt = self.do("receipt", party=self.customer, lines=[dict(invoice=sale.id, amount=26)])
+
+        def report(name, **args):
+            return insights(
+                m,
+                dict(
+                    report=name,
+                    start=self.day,
+                    end=self.day,
+                    prior=yesterday,
+                    through=yesterday,
+                    **args,
+                ),
+            )
+
+        report_id = self.do("save_layout", name="Cash", sections="Cash and bank = 1000, 1010")[
+            "layout"
+        ]
+        with self.assertRaisesRegex(ValueError, "only once"):
+            self.do("save_layout", name="Other", sections="Cash = 1000, 1000")
+        with self.assertRaisesRegex(ValueError, "one ledger type"):
+            self.do("save_layout", name="Other", sections="Cash = 1000, 4000")
+        rows = report("Statements")
+        self.assertEqual(rows["layouts"][0]["id"], report_id)
+        balances = {r["code"]: r["current"] for r in rows["rows"]}
+        self.assertEqual((balances[""], balances["1100"], balances["2000"]), (12000, 20000, 45200))
+        with self.assertRaisesRegex(ValueError, "100%"):
+            report("Forecast", collect=101)
+        weekly = report("Forecast", collect=75, reserve=25)
+        self.assertEqual(weekly["opening"], 2600)
+        self.assertEqual(weekly["rows"][-1][-2:], [-27600, -30100])
+        self.reverse(receipt)
+        self.assertEqual(report("Forecast")["rows"][-1][-2], -22600)
+        self.reverse(sale)
+        self.assertEqual(report("Forecast")["rows"][-1][-2], -45200)
+        self.do("delete_layout", layout=report_id)
+        self.assertFalse(report("Statements")["layouts"])
+        m.access = {"requests_only": True}
+        with self.assertRaisesRegex(ValueError, "access"):
+            report("Forecast")
+
+    def test_workpaper_permissions_version_and_export(self):
+        from openpyxl import load_workbook
+
+        from .insights import insights, unresolved
+        from .reports import snapshot
+        from .review import workbook
+
+        reviewer = User.objects.create_user("auditor")
+        self.do("member", username=reviewer.username, role="Auditor")
+        self.buy()
+        sale = self.sale()
+        scope = dict(start=self.day, end=self.day)
+
+        def post(user, kind, **fields):
+            return execute(
+                user,
+                self.c.pk,
+                dict(action="workpaper", key=str(uuid4()), **scope, kind=kind, **fields),
+            )["workpaper"]
+
+        t = post(reviewer, "Finding", due=self.day, note="=Review", number=sale.number)
+        args = dict(root=t, version=t, note="See bill")
+        with self.assertRaisesRegex(ValueError, "permissions"):
+            post(reviewer, "Response", **args)
+        self.c.preferences["resolve_before_close"] = True
+        with self.assertRaisesRegex(ValueError, "audit tasks"):
+            snapshot(self.c, localdate())
+        with self.assertRaisesRegex(ValueError, "reviewable"):
+            post(self.user, "Response", number="Missing", **args)
+        response = post(self.user, "Response", number=sale.number, **args)
+        with self.assertRaisesRegex(ValueError, "permissions"):
+            post(self.user, "Response", **args)
+        with self.assertRaisesRegex(ValueError, "permissions"):
+            post(reviewer, "Resolved", **args)
+        args.update(version=response)
+        with self.assertRaisesRegex(ValueError, "permissions"):
+            post(self.user, "Resolved", **args)
+        args.update(version=post(reviewer, "Reopened", **args))
+        args.update(version=post(self.user, "Response", **args))
+        m = self.c.membership_set.get(user=reviewer)
+        self.assertEqual(
+            insights(m, dict(**scope, report="Workpapers", open=True))["rows"][0]["actions"],
+            ["Resolved", "Reopened"],
+        )
+        post(reviewer, "Resolved", **args)
+        self.assertFalse(unresolved(self.c, localdate()).exists())
+        post(reviewer, "Note", code="1100", note="Due")
+        post(self.user, "Relationship", party=self.customer, note="Director")
+        f = workbook(m, localdate(), localdate())
+        wb = load_workbook(f)
+        self.assertEqual(wb["Workpapers"]["J2"].data_type, "s")
+        self.assertEqual(list(wb["Related parties"].values)[1][2:], (0, 113, 0, 113))
+        wb.close()
+        f.close()
+        self.reverse(sale)
+        self.assertEqual(
+            insights(m, dict(**scope, report="Related parties"))["rows"][0][2:],
+            [0, 11300, 11300, 0],
+        )
         self.reconcile()
 
     def setUp(self):

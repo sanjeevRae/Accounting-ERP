@@ -71,15 +71,27 @@ def fulfill_order(c, user, o, data):
     stage = data["action"] == "goods_note"
     matched = data["action"] == "match_note"
     billed = {d.data.get("note") for d in previous}
-    pending = next(
-        (
-            d
-            for d in c.document_set.filter(data__dispatch_order=o.pk, reversal__isnull=True)
-            if d.pk not in billed
-        ),
-        None,
-    )
-    require(matched == bool(pending), "Invoice the outstanding goods note first, or reload orders.")
+    notes = [
+        d
+        for d in c.document_set.filter(data__dispatch_order=o.pk, reversal__isnull=True).order_by(
+            "pk"
+        )
+        if d.pk not in billed
+    ]
+    # Cumulative price and VAT rounding follows physical delivery sequence.
+    # Count every unbilled shipment when reserving new quantities, but only
+    # previously invoiced quantities when pricing the next invoice.
+    if stage:
+        for note in notes:
+            require(note.day <= day, "Use chronological delivery dates.")
+            for row in note.data["order_lines"]:
+                pid = row["product"]
+                delivered[pid] = delivered.get(pid, 0) + row["qty"]
+    else:
+        require(
+            matched == bool(notes), "Invoice the outstanding goods note first, or reload orders."
+        )
+    pending = notes[0] if matched else None
     requested = data.get("deliver")
     if pending:
         require(

@@ -88,12 +88,186 @@ class BrowserTests(StaticLiveServerTestCase):
                 expect(page.locator("#quickBody tbody tr")).to_have_count(2 if user == owner else 1)
                 click("quickBack")
                 expect(page.locator("#quickBody")).to_contain_text("Accounts with postings")
+                if user == owner:
+                    page.fill("[name=quickQuery]", "Confidential")
+                    click("quickFind")
+                    expect(page.locator("#quickBody tbody tr")).to_have_count(1)
+                    expect(page.locator("#quickBody")).to_contain_text("Confidential")
                 if user == staff:
+                    expect(page.locator("[name=quickQuery]")).to_have_count(0)
                     click("deskView:requests")
                     expect(page.locator("h1")).to_have_text("Purchase requests")
                 page.close()
             self.assertFalse(errors)
             browser.close()
+
+    def test_operations_review(self):
+        from datetime import timedelta
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+        from django.utils.timezone import localdate
+
+        from .engine import create_company, execute
+
+        password = "Practice-Shift-293!"
+        owner = User.objects.create_user("controller", password=password)
+        c = create_company(owner, dict(name="Factory"))
+        branch = create_company(owner, dict(name="Retail"))
+        today = localdate()
+        prior = str(today.replace(day=1) - timedelta(days=1))
+
+        def post(action, **fields):
+            return execute(owner, c.pk, dict(key=str(uuid4()), day=prior, action=action, **fields))
+
+        post("employee", code="A", department="Sales", name="Sam", salary=10000)
+        staff = c.employee_set.get()
+        item, output = [
+            post("product", name=k, sku=k, unit="pcs", stock="yes", price=100)["id"]
+            for k in ("Pen", "Box")
+        ]
+        supplier = post("party", name="Vendor", kind="supplier")["id"]
+        customer = post("party", name="Client", kind="customer")["id"]
+        post(
+            "purchase", party=supplier, reference="B1", lines=[dict(product=item, qty=10, price=50)]
+        )
+        post("sale", party=customer, lines=[dict(product=item, qty=2, price=100)])
+        recipe = post("recipe", output=output, outputQty=1, lines=[dict(product=item, qty=2)])["id"]
+        post("lock")
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(12000)
+            page.goto(self.live_server_url)
+
+            def click(key):
+                page.locator(f'[data-go="{key}"]:visible').first.click()
+
+            def submit():
+                page.locator("form button.primary").click()
+                page.locator("form").wait_for(state="hidden")
+
+            page.fill("[name=username]", owner.username)
+            page.fill("[name=password]", password)
+            submit()
+            click("resources")
+            click("revisePay:" + str(staff.id))
+            page.fill("[name=salary]", "12000")
+            page.fill("[name=reason]", "Promotion")
+            submit()
+            click("new:pay_run")
+            expect(page.locator("#salaryList .gross")).to_have_value("12000")
+            click("close")
+            click("inventory")
+            click("tab:Production")
+            click("new:produce")
+            page.select_option("[name=recipe]", str(recipe))
+            click("materialsPlan")
+            expect(page.locator("#materialPlan")).to_contain_text("100.00")
+            click("close")
+            click("periods")
+            click("lastMonth")
+            click("tab:Trading")
+            page.fill("[name=commission]", "5")
+            click("commissionCalc")
+            click("settleCommission:0")
+            expect(page.locator("form [name=amount]")).to_have_value("10.00")
+            page.select_option("form [name=account]", "5900")
+            submit()
+            expect(page.locator("#modal")).to_contain_text("Sales commission")
+            click("close")
+            click("controls")
+            click("tab:Branches")
+            click("branch_transfer")
+            page.fill("form [name=amount]", "75")
+            page.select_option("form [name=bank]", "1010")
+            page.select_option("form [name=peer_bank]", "1010")
+            page.fill("form [name=reference]", "TX01")
+            page.fill("form [name=memo]", "Funding")
+            submit()
+            expect(page.locator("#modal")).to_contain_text("TX01")
+            click("close")
+            page.fill(".planning [name=end]", str(today))
+            click("combine")
+            expect(page.locator("#combined")).to_contain_text("outstanding advances at close")
+            browser.close()
+            self.assertFalse(errors)
+        self.assertEqual(c.document_set.get(kind="expense").total, 1000)
+        self.assertEqual(branch.document_set.get().total, 7500)
+
+    def test_financial_review(self):
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+        from django.utils.timezone import localdate
+
+        from .engine import create_company, execute
+
+        password = "Test-Review-293!"
+        owner = User.objects.create_user("reviewer", password=password)
+        c = create_company(owner, dict(name="Shop"))
+        execute(
+            owner,
+            c.id,
+            dict(
+                action="expense",
+                day=str(localdate()),
+                memo="Rent",
+                account="5300",
+                amount=125,
+                key=str(uuid4()),
+            ),
+        )
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(8000)
+            page.goto(self.live_server_url)
+
+            def click(k):
+                page.locator(f'[data-go="{k}"]:visible').first.click()
+
+            def submit():
+                page.locator("form button.primary").click()
+                page.locator("#modal").wait_for(state="hidden")
+
+            page.fill("[name=username]", owner.username)
+            page.fill("[name=password]", password)
+            submit()
+            click("insights")
+            report = page.locator("#financialBody")
+            expect(report).to_contain_text("Net profit")
+            expect(report).to_contain_text("-125.00")
+            click("previousYear")
+            click("financialRun")
+            click("designReport")
+            page.fill("form [name=name]", "Premises")
+            page.fill("[name=sections]", "Occupancy = 5300")
+            submit()
+            page.get_by_role("button", name="Premises", exact=True).click()
+            expect(report).to_contain_text("Occupancy")
+            click("tab:Monthly")
+            expect(report).to_contain_text("-125.00")
+            click("tab:Forecast")
+            expect(report).to_contain_text("Above reserve")
+            click("tab:Workpapers")
+            click("paper:Finding")
+            page.fill("form [name=note]", "Missing invoice")
+            submit()
+            expect(report).to_contain_text("Missing invoice")
+            page.set_viewport_size({"width": 390, "height": 844})
+            self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+            page.locator("button.hamburger").click()
+            click("periods")
+            click("openPapers")
+            expect(report).to_contain_text("Missing invoice")
+            browser.close()
+            self.assertFalse(errors)
 
     def test_period_center(self):
         from uuid import uuid4

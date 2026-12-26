@@ -418,7 +418,23 @@ function controlForm(kind, id) {
           ...S.staff.map((e) => ["employee-" + e.id, "Staff · " + e.name]),
           ...S.parties.map((p) => ["party-" + p.id, p.kind + " · " + p.name]),
         ]) +
-        input("allowance", "Staff leave days per AD year", 0, "number") +
+        input(
+          "allowance",
+          "Staff leave days per AD year",
+          0,
+          "number",
+          "max=366",
+        ) +
+        select(
+          "monthly",
+          "Leave entitlement",
+          [
+            ["no", "Annual"],
+            ["yes", "Monthly · whole days earned to date"],
+          ],
+          "no",
+          "",
+        ) +
         note(
           "Use an existing login without company memberships. Confirm the username and profile before saving.",
         );
@@ -680,7 +696,8 @@ function controlsView() {
         .join("") +
       '<label class="full">Current period eliminations · optional, one per line<textarea name="eliminations" rows="3" placeholder="Debit code,Credit code,NPR,Reason"></textarea></label>' +
       button("Compare periods", "combine", "chart-column", "primary") +
-      '</div><div id="branchHistory" class="bar"></div><div id="combined"></div>';
+      '</div><div id="branchHistory" class="bar"></div><div id="combined"></div>' +
+      (owner ? branchRegister() : "");
   } else if (tab === "Planning") {
     caption =
       "Estimates for review. No automatic journal or collection notice.";
@@ -721,7 +738,9 @@ function controlsView() {
                 ? S.staff.find((e) => e.id === p.employee_id)?.name
                 : S.p[p.party_id]?.name,
             ),
-            p.allowance,
+            p.employee_id
+              ? p.allowance + (p.monthly ? " · monthly accrual" : " · annual")
+              : "",
           ]),
         ) +
         title("Company access") +
@@ -1091,7 +1110,7 @@ function renderComparison(container, start, end, data, title, params) {
         "Code",
         "Account",
         "Class",
-        "Previous · before eliminations",
+        "Prior · internal transfers eliminated",
         "Elimination",
         "Period",
         "Closing",
@@ -1219,6 +1238,7 @@ function documentTools(d) {
     S.write &&
     d.kind === "journal" &&
     !d.data.schedule &&
+    !d.data.branch &&
     !d.data.migration &&
     !d.data.source_id
   ) {
@@ -1278,6 +1298,11 @@ function controlAction(key, arg) {
       break;
     case "openWorksheet":
       openWorksheet().catch((e) => toast(e.message));
+      break;
+    case "branch_transfer":
+    case "branch_repay":
+    case "branch_reverse":
+      branchForm(key, arg).catch((e) => toast(e.message));
       break;
     case "saveWorksheet":
       saveWorksheet();
@@ -1580,4 +1605,119 @@ function requestDesk() {
     ) +
     "</article></section>";
   icons();
+}
+
+function branchRegister() {
+  const rows = S.docs.filter((d) => d.kind === "journal" && d.data.branch);
+  const repaid = new Set(
+    rows.filter((d) => !d.reversed).map((d) => d.data.branch.root),
+  );
+  return (
+    '<div class="bar"><h3>Interbranch bank advances</h3>' +
+    button("New advance", "branch_transfer", "arrow-right-left") +
+    "</div>" +
+    table(
+      ["Date", "Voucher", "Branch", "Reference", "Flow", "NPR", "Status"],
+      rows.map((d) => {
+        const b = d.data.branch,
+          paid = !b.root && repaid.has(b.pair);
+        const peer = S.companies.find((x) => x.id === b.peer);
+        return [
+          "",
+          d.day,
+          button(esc(d.number), "doc:" + d.id, "", "link"),
+          esc(peer?.name || "Restricted"),
+          esc(b.reference),
+          (b.root ? "Repayment" : "Advance") +
+            ((b.code === "BRREC") !== !!b.root ? " sent" : " received"),
+          money(d.total),
+          d.reversed
+            ? badge("Reversed", "muted")
+            : paid
+              ? badge("Repaid")
+              : !peer
+                ? ""
+                : (b.root
+                    ? ""
+                    : button("Repay in full", "branch_repay:" + d.id)) +
+                  button("Reverse pair", "branch_reverse:" + d.id),
+        ];
+      }),
+    )
+  );
+}
+async function branchForm(action, id) {
+  const doc = S.d[id],
+    ref = doc?.data.branch,
+    reverse = action === "branch_reverse";
+  const { banks } = await api({ action: "branch_banks" });
+  if (page !== "controls" || tab !== "Branches") return;
+  const remote = banks.filter(
+    (r) => r.company_id !== S.company.id && (!ref || r.company_id === ref.peer),
+  );
+  const local = banks.filter((r) => r.company_id === S.company.id);
+  if (!remote.length || !local.length)
+    return toast(
+      "Owner access and a bank ledger are required in both branches.",
+    );
+  if (
+    !reverse &&
+    (local[0].company__review_journals ||
+      remote.every((r) => r.company__review_journals))
+  )
+    return toast("Paired posting is unavailable under journal review.");
+  const choices = remote.filter((r) => !r.company__review_journals);
+  const peer = ref?.peer || choices[0]?.company_id;
+  const options = (rows) => rows.map((r) => [r.code, r.code + " · " + r.name]);
+  const outgoing = !doc || ref.code === "BRPAY";
+  const peerBank = (cid) =>
+    select(
+      "peer_bank",
+      outgoing ? "Receiving bank" : "Paying bank",
+      options(choices.filter((r) => r.company_id == cid)),
+    );
+  const terms = ref
+    ? hidden("original", doc.id) +
+      hidden("peer", peer) +
+      '<p class="full">' +
+      esc(remote[0].company__name) +
+      " · " +
+      esc(ref.reference) +
+      " · NPR " +
+      fmt(doc.total) +
+      "</p>"
+    : select(
+        "peer",
+        "Receiving company",
+        [...new Map(choices.map((r) => [r.company_id, r.company__name]))],
+        peer,
+        "",
+      ) + input("amount", "Advance (NPR)", "", "number");
+  financialForm(
+    reverse
+      ? "Reverse both journals"
+      : ref
+        ? "Repay entire advance"
+        : "Transfer bank funds",
+    action,
+    terms +
+      (reverse
+        ? ""
+        : select(
+            "bank",
+            outgoing ? "Paying bank" : "Receiving bank",
+            options(local),
+          ) +
+          '<div id="peerBank">' +
+          peerBank(peer) +
+          "</div>") +
+      todayField() +
+      input("reference", "New bank reference", "", "text", "maxlength=60") +
+      input("memo", "Reason", "", "text", "maxlength=150") +
+      '<p class="full">Posts to both companies. Record the bank movement separately with your bank.</p>',
+    reverse ? "Reverse both" : "Post both journals",
+  );
+  if (!ref)
+    modal.querySelector("[name=peer]").onchange = (e) =>
+      ($("#peerBank").innerHTML = peerBank(e.target.value));
 }

@@ -2,6 +2,17 @@
 
 This checklist separates implemented pilot features from remaining engineering and external launch approvals. Evidence and limitations are in the [release audit](release.md). The [VPS runbook](vps.md) covers installation, monitoring and recovery.
 
+## Financial review and operations
+
+See the [workflow guide](financial-review.md) for posting rules and report scope.
+
+- [x] Compare periods and monthly profit, save private financial schedules and model collections and reserves.
+- [x] Track audit requests, findings, management responses, decisions, statement notes and related-party control movements. Export the correspondence and verify its event links.
+- [x] Record paired NPR bank advances, full repayments and corrections. Eliminate internal balances when combining participating branches.
+- [x] Add salary revisions, whole-day monthly leave accrual and sales commission settlement for locked periods.
+- [x] Support several pending deliveries per order, warehouse material checks and paged voucher search.
+- [ ] Reconcile the new reports and sample bank, pay and stock scenarios against real records in staging.
+
 ## Essential upgrades
 
 - [x] Add project-scoped, read-only department ledgers, bounded pages, verification in batches and tests for revoked access.
@@ -112,11 +123,11 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 
 ### Extended workflows
 
-- [ ] Multiple pending receipts per order, credit overrides, tracked counts and manufacturing, GS1 labels and supplier invoice line import.
-- [ ] Automated intercompany transactions and matching, separate foreign currency ledgers, bank feeds and cross-date or mixed-direction settlement batches.
-- [ ] Leave accrual and statutory payroll, fixed-asset tax books, approval thresholds outside journals and configurable approval chains.
-- [ ] Production planning, automatic labor absorption, offline cold start, and physical printer and scanner validation.
-- [ ] Advanced CRM activities, documents and OCR, project budgets and time tracking, integrations and scenario forecasting. AI and IRD submission remain excluded.
+- [ ] Credit overrides, tracked counts and manufacturing, GS1 labels and supplier invoice line import.
+- [ ] Intercompany trading, partial repayments and paired approvals, separate foreign currency ledgers, bank feeds and cross-date or mixed-direction settlement batches.
+- [ ] Leave carryover, final settlement, arrears and statutory payroll, fixed-asset tax books, approval thresholds outside journals and configurable approval chains.
+- [ ] Capacity and multi-stage production planning, automatic labor absorption, offline cold start, and physical printer and scanner validation.
+- [ ] Advanced CRM activities, documents and OCR, project budgets and time tracking, integrations and full operating scenarios. AI and IRD submission remain excluded.
 
 ### Commercial launch
 
@@ -136,9 +147,9 @@ The pilot delivers selected workflows across the requested modules. These accept
 | Area | What still needs to be delivered or verified |
 | --- | --- |
 | Billing | Live QR collection, provider confirmation, live email delivery verification, flexible page design and offline cold start with device conflict handling |
-| Ledger | Templates for non-journal vouchers, automatic group consolidation, automated eliminations and cross-branch trading |
-| Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts and leave accrual |
-| Stock | Tracked opening imports and production, multiple concurrent shipments per order and date-specific lots within a single purchase line |
+| Ledger | Templates for non-journal vouchers, group consolidation across different charts, trade eliminations and cross-branch trading |
+| Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts and leave carryover |
+| Stock | Tracked opening imports and production, date-specific lots within a single purchase line |
 | Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |
 | Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and correction of openings with later activity |
 | Analysis | Cost classification beyond COGS for break-even, operating-only cash burn and comparisons across heterogeneous charts |

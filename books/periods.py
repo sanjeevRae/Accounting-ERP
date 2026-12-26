@@ -30,6 +30,7 @@ def revision(c):
     # Signing records themselves have no effect on the underlying books.
     return (
         c.event_set.exclude(result__has_key="period_file")
+        .exclude(result__has_key="layout")
         .order_by("-id")
         .values_list("pk", flat=True)
         .first()
@@ -323,6 +324,8 @@ def selection(m, start, end, threshold, size, seed):
 
 
 def blockers(c, end):
+    from .insights import unresolved
+
     return [
         ["Pending journals", c.journalrequest_set.filter(day__lte=end, status="Pending").count()],
         ["Due schedules", c.schedule_set.filter(due__lte=end, stopped=False).count()],
@@ -335,6 +338,7 @@ def blockers(c, end):
             "Open issues through period end",
             reviewed(c).filter(day__lte=end, review__isnull=False, state__in=OPEN_STATES).count(),
         ],
+        ["Open audit tasks", unresolved(c, end).count()],
     ]
 
 

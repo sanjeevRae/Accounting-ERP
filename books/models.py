@@ -177,6 +177,7 @@ class Budget(Owned):
 
 
 class Employee(Owned):
+    revisions = models.JSONField(default=list)
     code = models.CharField(max_length=30)
     name = models.CharField(max_length=120)
     department = models.CharField(max_length=80)
@@ -419,6 +420,7 @@ class Approval(Owned):
 
 
 class Portal(Owned):
+    monthly = models.BooleanField(default=False)
     user = models.ForeignKey(User, on_delete=models.CASCADE)
     employee = models.ForeignKey(Employee, null=True, on_delete=models.PROTECT)
     party = models.ForeignKey(Party, null=True, on_delete=models.PROTECT)
@@ -573,3 +575,31 @@ class BranchWorksheet(Owned):
 
     class Meta:
         indexes = [models.Index(fields=["company", "author", "-id"])]
+
+
+class ReportLayout(models.Model):
+    membership = models.ForeignKey(Membership, on_delete=models.CASCADE)
+    name = models.CharField(max_length=80)
+    sections = models.JSONField()
+
+    class Meta:
+        unique_together = ("membership", "name")
+
+
+class Workpaper(Owned):
+    """Append-only finding, disclosure, request or dated follow-up."""
+
+    author = models.ForeignKey(User, on_delete=models.PROTECT)
+    created = models.DateTimeField(auto_now_add=True)
+    root = models.ForeignKey("self", null=True, on_delete=models.PROTECT, related_name="updates")
+    kind = models.CharField(max_length=16)
+    start = models.DateField()
+    end = models.DateField()
+    due = models.DateField(null=True)
+    note = models.TextField()
+    document = models.ForeignKey(Document, null=True, on_delete=models.PROTECT)
+    account = models.ForeignKey(Account, null=True, on_delete=models.PROTECT)
+    party = models.ForeignKey(Party, null=True, on_delete=models.PROTECT)
+
+    class Meta:
+        indexes = [models.Index(fields=["company", "end", "root"])]

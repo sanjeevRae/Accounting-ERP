@@ -327,29 +327,36 @@ function orderIndex() {
       deliveries.get(d.data.order).push(d);
       if (d.data.note) billed.add(d.data.note);
     }
-    if (d.data.dispatch_order) pending.set(d.data.dispatch_order, d);
   }
-  for (const [order, note] of pending)
-    if (billed.has(note.id)) pending.delete(order);
+  for (const d of S.docs) {
+    const id = d.data.dispatch_order;
+    if (!id || d.reversed || billed.has(d.id)) continue;
+    if (!pending.has(id)) pending.set(id, []);
+    pending.get(id).push(d);
+  }
+  for (const notes of pending.values()) notes.sort((a, b) => a.id - b.id);
   S.orderIndex = { deliveries, pending };
   return S.orderIndex;
 }
 function pendingNote(id) {
-  return orderIndex().pending.get(Number(id));
+  return orderIndex().pending.get(Number(id))?.[0];
 }
 function orderActions(o) {
   const note = pendingNote(o.id);
-  if (note)
-    return (
-      button(note.number, "doc:" + note.id, "", "link") +
-      writeBtn("Match invoice", "match_note:" + o.id)
-    );
+  const open = note
+    ? orderIndex()
+        .pending.get(o.id)
+        .map((n) => button(esc(n.number), "doc:" + n.id, "", "link"))
+        .join("") + writeBtn("Match invoice", "match_note:" + o.id)
+    : writeBtn("Fulfill", "fulfill:" + o.id);
   return (
-    writeBtn("Fulfill", "fulfill:" + o.id) +
-    writeBtn(
-      S.p[o.party_id].kind === "supplier" ? "Receive stock" : "Dispatch",
-      "goods_note:" + o.id,
-    )
+    open +
+    (o.details.lines.some((r) => orderLeft(o.id, r) > 0)
+      ? writeBtn(
+          S.p[o.party_id].kind === "supplier" ? "Receive stock" : "Dispatch",
+          "goods_note:" + o.id,
+        )
+      : "")
   );
 }
 function deliveries(id) {
@@ -359,8 +366,11 @@ function orderLeft(id, r) {
   return (
     (Math.round(Number(r.qty) * 1000) -
       sum(
-        deliveries(id),
-        (d) => d.data.lines.find((l) => l.product == r.product)?.qty || 0,
+        [...deliveries(id), ...(orderIndex().pending.get(Number(id)) || [])],
+        (d) =>
+          (d.data.order_lines || d.data.lines).find(
+            (l) => l.product == r.product,
+          )?.qty || 0,
       )) /
     1000
   );
@@ -463,6 +473,10 @@ function operationForm(kind, id) {
         (kind === "order" ? "Order lines" : "Materials consumed") +
         '</h3><div id="lines"></div>' +
         button("Add item", "add", "plus", "link") +
+        (kind === "produce"
+          ? button("Check materials", "materialsPlan", "list-checks") +
+            '<div id="materialPlan" aria-live="polite"></div>'
+          : "") +
         "</div>";
       submit =
         kind === "recipe"
@@ -796,6 +810,7 @@ function operationForm(kind, id) {
   if (["order", "produce", "recipe"].includes(kind)) addMaterial(kind);
   if (kind === "produce") {
     const f = modal.querySelector("form");
+    f.addEventListener("input", () => $("#materialPlan").replaceChildren());
     f.elements.recipe.onchange = () => loadRecipe(f, true);
     f.elements.outputQty.onchange = () => loadRecipe(f, false);
   }
@@ -981,4 +996,58 @@ function exactMatches() {
     .filter(([a, b]) => a.length === 1 && b.length === 1)
     .slice(0, 100)
     .map(([a, b]) => [a[0], b[0]]);
+}
+
+async function materialPreview() {
+  const box = $("#materialPlan"),
+    f = box.closest("form");
+  const marker = document.createElement("div");
+  box.replaceChildren(marker);
+  const v = Object.fromEntries(new FormData(f));
+  if (v.recipe === "0") return toast("Select a bill of materials first.");
+  const recipe = S.recipes.find((r) => r.id == v.recipe);
+  if (v.output != recipe.output_id) return toast("Select the recipe output.");
+  try {
+    marker.textContent = "Checking materials…";
+    const r = await api({
+      action: "material_plan",
+      scope: S.scope,
+      recipe: v.recipe,
+      warehouse: v.warehouse,
+      day: v.day,
+      overhead: v.overhead,
+      outputQty: v.outputQty,
+    });
+    if (!marker.isConnected) return;
+    marker.innerHTML =
+      sectionTitle("Recipe requirements · " + esc(v.warehouse)) +
+      table(
+        [
+          "Material",
+          "Unit",
+          "Required",
+          "On hand",
+          "Reserved",
+          "Short",
+          "Cost",
+        ],
+        r.rows.map(([sku, name, unit, q, n, res, short, cost]) => [
+          "",
+          esc(sku + " · " + name),
+          esc(unit),
+          q / 1000,
+          n / 1000,
+          res / 1000,
+          short ? badge(short / 1000, "red") : "0",
+          cost ? money(cost) : "",
+        ]),
+      ) +
+      "<p>" +
+      (r.cost === null
+        ? "Resolve shortages or low material values."
+        : "Estimated cost including overhead · NPR " + fmt(r.cost)) +
+      "</p>";
+  } catch (e) {
+    marker.textContent = e.message;
+  }
 }

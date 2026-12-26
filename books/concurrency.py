@@ -237,9 +237,50 @@ def exercise():
 
     assert sum(race(prepare)) == 1
     assert company.periodfile_set.count() == 1
+    branch = create_company(user, {"name": "Second company"})
+
+    def transfer(i):
+        a, b = (company, branch) if i % 2 == 0 else (branch, company)
+        return execute(
+            user,
+            a.pk,
+            dict(
+                key=str(uuid4()),
+                action="branch_transfer",
+                day=day,
+                peer=b.pk,
+                bank="1010",
+                peer_bank="1010",
+                amount=100,
+                reference=f"Wire{i}",
+                memo="Opposite directions",
+            ),
+        )
+
+    assert len({r["branch_pair"] for r in race(transfer)}) == 4
+    doc = company.document_set.get(data__branch__reference="WIRE0")
+
+    def repay_transfer(i):
+        try:
+            return dispatch(
+                action="branch_repay",
+                original=doc.pk,
+                peer=branch.pk,
+                bank="1010",
+                peer_bank="1010",
+                reference=f"Repay{i}",
+                memo="Settlement",
+            )["doc"]
+        except ValueError as exc:
+            if "already be settled" not in str(exc):
+                raise
+            return None
+
+    assert len([x for x in race(repay_transfer) if x]) == 1
+    assert branch.document_set.count() == 5
     call_command("verify_books")
     print(
-        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers competing review decisions and period preparations passed."
+        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers, competing review decisions, period preparations and paired branch transfers passed."
     )
 
 

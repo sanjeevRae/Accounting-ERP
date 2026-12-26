@@ -4,9 +4,17 @@
 
 The [operating guide](closing.md) covers migration 0017, new financial controls and optional mail delivery. A fresh Compose rehearsal applied all migrations through 0017 to PostgreSQL 17. Both health checks passed and the packaged image contained the worksheet script. Deployment checks retained the two opt-in HSTS warnings. The mail tests use an in-memory backend. Live SMTP credentials and customer recipients were not used. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
 
+## Financial review release
+
+Migration 0022 adds private report layouts, workpaper history, salary revisions and the monthly leave option. Apply the migration and deploy matching web, static and imports releases together. Re-prepare outstanding period reports to include the new audit task check. Read the [workflow guide](financial-review.md) for controls, scope and limits.
+
+A disposable PostgreSQL 17 Compose project ran migration 0021, then 0022. The web health check passed and the imports worker started. The rehearsal posted an expense, a branch advance and a repayment, reconciled both companies and checked the statement note in the eleven-sheet workbook. Deployment checks retained W005 and W021 pending confirmation of HTTPS across the domain.
+
+All 214 demo documents reconciled after migration. Both comparative balance sheets balanced, monthly results agreed with the period profit and all twelve period checks passed. A separate in-memory rehearsal used the example opening, sale and receipt with each of the seven source profiles. Each matched the closing trial, controls and NPR 100 net income. These checks used synthetic records.
+
 ## Essential upgrades
 
-See [production readiness](essentials.md) for operating instructions. No schema change is required beyond migration 0021. Deploy matching static assets and backend code. Replace the installed backup service and install the recovery service and timer from this release.
+See [production readiness](essentials.md) for operating instructions. This earlier release used migration 0021. The current release requires 0022. Deploy matching static assets and backend code. Replace the installed backup service and install the recovery service and timer from this release.
 
 The synthetic migration exercise used a sale, receipt and product heading from each of seven supported profiles. Each rehearsal rolled back. Separate replay matched eight closing ledger balances and thirteen VAT, TDS and payroll totals. An additional case with salary and capped contribution tests checked nonzero deductions. An intentionally balanced trial with two incorrect accounts produced two differences.
 
@@ -36,9 +44,10 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 
 | Check | Observed evidence |
 | --- | --- |
-| Functional tests | 147 tests per database engine on SQLite and PostgreSQL, including 13 Chromium workflows and benchmarks for 10,000 vouchers, 5,000 contacts and a 100,000-journal annual review. See the [accounting review](accounting-review.md). |
-| Annual review | A 365-day synthetic population with 100,000 journals and 200,000 entries produced a 40-voucher sample and zero differences. The review took 3.54 seconds on SQLite and 2.49 seconds on PostgreSQL in the final local suite. Timings exclude loading and browser rendering. |
-| Quick ledger | On the same 100,000 journals, the account summary and first 75 entries took 1.26 seconds on SQLite and 0.67 seconds on PostgreSQL. Combined JSON was 3,829 bytes. These local measurements exclude browser startup and network time. |
+| Functional tests | 158 tests per database engine on SQLite and PostgreSQL, including 15 Chromium workflows and benchmarks for 10,000 vouchers, 5,000 contacts and a 100,000-journal annual review. See the [accounting review](accounting-review.md). |
+| Annual review | A 365-day synthetic population with 100,000 journals and 200,000 entries produced a 40-voucher sample and zero differences. The review took 2.04 seconds on SQLite and 4.73 seconds on PostgreSQL in the final local suite. Timings exclude loading and browser rendering. |
+| Quick ledger | On the same 100,000 journals, the account summary and first 75 entries took 0.59 seconds on SQLite and 0.49 seconds on PostgreSQL. Combined JSON was 3,829 bytes. These local measurements exclude browser startup and network time. |
+| Comparison and search | On the same dataset, two-period statements and the first matching voucher page together took 0.46 seconds on SQLite and 0.65 seconds on PostgreSQL. These local measurements exclude rendering and network time. |
 | Voucher review | Tested independent verification, stale decisions, changed evidence, reversal handling, protected exports and optional period controls. A PostgreSQL 17 Compose rehearsal upgraded through migration 0019, started web and imports, and exported a balanced six-sheet workbook. |
 | Retail | Tested restricted cashier access, split payments, held sales, delayed receipts, register differences and price controls. |
 | Term loans | Exercised fixed-payment and equal-principal schedules, date rounding, zero rates, controlled ledgers, concurrent settlement, reversals, isolation and projected cash flow. The browser also verifies that bank match confirmations are excluded from saved drafts. |
@@ -48,7 +57,7 @@ The latest [capability review](product-gap-map.md) includes the migration and gr
 | Frontend | Tested opening journal validation, SKU entry, salary selection, treasury, schedules, credit limits, statements and reconciliation. Checked a 390 px mobile viewport for horizontal page overflow and compressed tabs. |
 | Abrupt interruption | The test killed an isolated Chromium process after a confirmed server save. A new browser with empty storage signed back in and resumed the same page and expense. |
 | Lost response | The server committed the expense and the browser received a network failure. Reload confirmed the existing voucher and exactly one database posting. |
-| Concurrent writes | Four independent workers tested unique numbering, competing settlement, retries with a shared key, credit limits, POS payment references schedule posting and competing provisions on both database engines. |
+| Concurrent writes | Four independent workers tested unique numbering, competing settlement, retries with a shared key, credit limits, POS payment references, schedule posting, competing provisions, opposite-direction branch transfers and simultaneous full repayment attempts on both database engines. |
 | Reconciliation | The upgraded demo reconciled 214 documents. A separate PostgreSQL backup with a sample voucher was restored and reconciled. |
 | Privacy and access | Tested viewer restrictions, membership boundaries, evidence downloads, MFA replay rejection, throttling, approval separation, draft isolation and discard. |
 | VPS tooling | A non-root Gunicorn service and PostgreSQL started under Docker Compose. Verified the database health route and static files. Caddy accepted the configuration, and the local backup script produced an archive. |
@@ -62,12 +71,12 @@ In an earlier build with 214 sample documents, an unchanged state refresh droppe
 
 In a short idle sample, the Gunicorn processes used about 150 MiB of summed RSS and the PostgreSQL processes about 74 MiB. Shared pages can appear multiple times. Each service used one CPU tick during its three-second interval. These are startup/idle observations on an empty deployment. They are insufficient for sizing a live customer workload.
 
-The Compose configuration specifies 512 MiB per service. This cloud Docker daemon reported the requested limit in container configuration, but its shared cgroup exposed the machine-wide limit. Verify enforcement on the target VPS. Run peak-load tests, especially on first login, posting, reporting, uploads and backups. Quick ledger fetches bounded pages. The full posting workspace loads the complete company history in batches of 250 vouchers and retains it in memory. Audit activity loads 100 rows at a time. Company row locks serialize posting within each company.
+The Compose configuration specifies 512 MiB each for web and PostgreSQL and 384 MiB for the import worker. This cloud Docker daemon reported the requested limit in container configuration, but its shared cgroup exposed the machine-wide limit. Verify enforcement on the target VPS. Run peak-load tests, especially on first login, posting, reporting, uploads and backups. Quick ledger fetches bounded pages. The full posting workspace loads the complete company history in batches of 250 vouchers and retains it in memory. Audit activity loads 100 rows at a time. Company row locks serialize posting within each company.
 
 ## Release risks and boundaries
 
 - **Statutory compliance.** The 13% example VAT rate is configurable. Users supply TDS amounts or a rate and applicable base. Payroll contributions use supplied rates. Statutory salary tax and eligibility require manual review. A printed voucher has no implied tax authority approval. No external tax service was contacted.
-- **Financial controls.** The period snapshot captures balanced ledger totals. Fiscal closing transfers unclosed nominal balances to retained earnings. Accountant validation, statutory appropriations and automatic intercompany matching remain open. Owners can change the purchase-order and manual journal policies. The application audit trail can be changed by a database administrator.
+- **Financial controls.** The period snapshot captures balanced ledger totals. Fiscal closing transfers unclosed nominal balances to retained earnings. Accountant validation, statutory appropriations and matching of trade invoices across companies remain open. Owners can change the purchase-order and manual journal policies. The application audit trail can be changed by a database administrator.
 - **Privacy.** Unrestricted company members can see financial entries, including salary expense amounts. Owners have access to individual employee data. Use a dedicated, private instance and train users to avoid personal data in unrestricted memos. MFA enrollment is optional by default and can be required on the server. Untrusted attachments require malware scanning before use.
 - **Recovery.** Wait for the save confirmation. Encryption protects stored drafts, not compromised devices or authenticated sessions. A private key backup is essential. Unsaved keystrokes, simultaneous edits in multiple tabs, physical disk failure and a disaster recovery event have different recovery guarantees.
 - **Operations.** No live domain, production TLS certificate, off-site repository, alerting service or VPS was configured. The systemd schedule parsed, but this cloud environment lacks a system Docker service for exercising the timer. Test it on the actual host. HSTS subdomain and preload warnings remain intentional until the deployment domain is reviewed.

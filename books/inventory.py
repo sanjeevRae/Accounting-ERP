@@ -270,3 +270,64 @@ def record_job(c, doc):
             "Reverse finished production first.",
         )
         c.job_set.filter(finish=doc.reversal_of).update(finish=None)
+
+
+def material_plan(m, data):
+    """Read-only BOM check. Stock, reservations and cost are checked again at posting."""
+    from django.db.models import Max
+
+    from .models import Movement, Recipe
+    from .periods import revision
+
+    require(
+        m.role in ("Owner", "Accountant") and not m.access.get("requests_only"),
+        "Production access required.",
+    )
+    c = m.company
+    version = revision(c)
+    recipe = fetch(Recipe, c, data.get("recipe"))
+    warehouse = field(data, "warehouse", 60)
+    require(c.warehouse_set.filter(name=warehouse).exists(), "Choose a warehouse.")
+    qty = amount(data.get("outputQty"), 1000)
+    require(qty > 0, "Choose an output quantity.")
+    rows = []
+    cost = 0
+    ready = True
+    day = read_day(data["day"])
+    require(
+        day <= localdate() and (not c.lock or day > c.lock), "Choose an open date through today."
+    )
+    ids = [int(pk) for pk in recipe.materials]
+    products = c.product_set.in_bulk(ids)
+    require(len(ids) == len(products), "Check the recipe materials.")
+    stock_rows = {
+        pid: (units, value, last)
+        for pid, units, value, last in Movement.objects.filter(
+            warehouse=warehouse, product_id__in=ids
+        )
+        .values("product_id")
+        .annotate(units=Sum("quantity"), value_total=Sum("value"), last=Max("document__day"))
+        .values_list("product_id", "units", "value_total", "last")
+    }
+    held = dict(
+        c.reservation_set.filter(
+            warehouse__name=warehouse, product_id__in=ids, status="Active", until__gte=localdate()
+        )
+        .values("product_id")
+        .annotate(units=Sum("quantity"))
+        .values_list("product_id", "units")
+    )
+    for pk, basis in recipe.materials.items():
+        p = products[int(pk)]
+        units, value, last = stock_rows.get(p.id, (0, 0, None))
+        require(not last or last <= day, f"{p.sku} has later stock activity. Use a later date.")
+        hold = held.get(p.id, 0)
+        need = rounded(qty * basis, recipe.quantity)
+        require(0 < need <= LIMIT, "Adjust output for the quantity precision of each material.")
+        shortage = max(0, need + hold - units)
+        line_cost = None if shortage else issue_cost(p, warehouse, units, value, need)
+        ready = ready and bool(line_cost)
+        cost += line_cost or 0
+        rows.append([p.sku, p.name, p.unit, need, units, hold, shortage, line_cost])
+    require(revision(c) == version, "Stock changed. Check again.")
+    return dict(rows=rows, cost=cost + amount(data.get("overhead")) if ready else None)

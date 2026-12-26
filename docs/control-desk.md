@@ -1,6 +1,6 @@
 # Control desk operator guide
 
-Open **Control desk** from Management. After upgrading an existing installation, apply migrations through 0021 and deploy the same version of the static files. Existing products keep average costing. Automatic postings, two-step requisitions and bilingual headings start disabled.
+Open **Control desk** from Management. After upgrading an existing installation, apply migrations through 0022 and deploy the same version of the static files. Existing products keep average costing. Automatic postings, two-step requisitions and bilingual headings start disabled.
 
 ## Stock
 
@@ -21,7 +21,7 @@ Open **Control desk** from Management. After upgrading an existing installation,
 
 **Branches** uses separate companies as branch books. Select accessible companies with a common NPR chart. Account names, classes and cash/bank designations must agree for the same code. Period and prior movement use equal calendar-day spans and exclude fiscal transfers. Closing balances include those transfers. The comparison includes income growth, equity, break-even assuming only COGS varies, and runway from the net change in cash and bank balances. Financing flows affect runway. Use the balanced elimination worksheet and review the resulting group figures. Save the worksheet to retain a personal snapshot. Access is checked again for every selected company when opening a snapshot.
 
-**Planning** estimates overdue interest on an actual/365 basis, a flat allowance on overdue receivables, unrealized exchange changes at entered rates and net sales commission by original bill author. These estimates do not post. Use [Closing](closing.md) to review and post overdue interest, allowances and FX adjustments. **Billing → Cheques** prints advice and supports post-deposit dishonour by reversing the settlement. Remove bank clearance first. Check stock, credit terms and the outstanding balance after reversal.
+**Planning** estimates overdue interest on an actual/365 basis, a flat allowance on overdue receivables, unrealized exchange changes at entered rates and net sales commission by original bill author. To pay commission on a locked period use [Period review → Trading](financial-review.md). Use [Closing](closing.md) to review and post overdue interest, allowances and FX adjustments. **Billing → Cheques** prints advice and supports post-deposit dishonour by reversing the settlement. Remove bank clearance first. Check stock, credit terms and the outstanding balance after reversal.
 
 **Excel register** exports vouchers. For integrations use authenticated GET `/api/v1/companies/{company_id}/vouchers/?after=0` with a valid session. Each response includes up to 250 documents ordered by ID. Continue from the last ID while `more` is true. Amounts are paisa and stock quantities are thousandths. Cursor pages only report new postings. Reload from zero for changed clearance or other mutable state. A portal login cannot read this feed.
 

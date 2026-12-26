@@ -2,7 +2,7 @@
 
 ## Setup
 
-Back up before migrating through 0021. Deploy matching static files. In **Settings → Manage access**, assign a separate login to each person.
+Back up before migrating through 0022. Deploy matching static files. In **Settings → Manage access**, assign a separate login to each person.
 
 | Role | Scope |
 | --- | --- |

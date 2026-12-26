@@ -153,6 +153,8 @@ function payRows() {
     .filter((r) => r.querySelector("input").checked)
     .map((r) => ({
       employee: r.dataset.employee,
+      pay_version: S.staff.find((e) => e.id == r.dataset.employee).revisions
+        .length,
       amount: r.querySelector(".gross").value,
       tds: r.querySelector(".tds").value,
     }));
@@ -199,7 +201,7 @@ function salaryList() {
   );
   const rows = S.staff.filter((e) => !paid.has(e.id));
   $("#salaryList").innerHTML = rows.length
-    ? `<div class="scroll"><table><thead><tr><th>Include</th><th>Unpaid employees</th><th>Gross (NPR)</th><th>TDS (NPR)</th></tr></thead><tbody>${rows.map((e) => `<tr data-employee="${e.id}"><td><input type="checkbox" aria-label="Include ${esc(e.name)}"></td><td>${esc(e.name)} · ${esc(e.code)}</td><td><input class="gross" type="number" min="0.01" step="0.01" aria-label="Gross salary" value="${e.salary / 100}"></td><td><input class="tds" type="number" aria-label="Withholding" min="0" step="0.01" value="0"></td></tr>`).join("")}</tbody></table></div>`
+    ? `<div class="scroll"><table><thead><tr><th>Include</th><th>Unpaid employees</th><th>Gross (NPR)</th><th>TDS (NPR)</th></tr></thead><tbody>${rows.map((e) => `<tr data-employee="${e.id}"><td><input type="checkbox" aria-label="Include ${esc(e.name)}"></td><td>${esc(e.name)} · ${esc(e.code)}</td><td><input class="gross" type="number" min="0.01" step="0.01" aria-label="Gross salary" value="${salaryAt(e, $("#salaryList").closest("form")) / 100}"></td><td><input class="tds" type="number" aria-label="Withholding" min="0" step="0.01" value="0"></td></tr>`).join("")}</tbody></table></div>`
     : "<p>No outstanding salaries for this month.</p>";
   salaryTotal();
 }
@@ -1359,7 +1361,10 @@ function attendanceTotal(f) {
     ["Unpaid leave", "Absent"].includes(r.status),
   ).length;
   const cents = (k) => Math.round(Number(el[k].value) * 100);
-  const salary = S.staff.find((e) => e.id == el.employee.value).salary;
+  const salary = salaryAt(
+    S.staff.find((e) => e.id == el.employee.value),
+    f,
+  );
   const gross =
     salary +
     Math.round((overtime * cents("hour_rate")) / 60) +
@@ -1376,6 +1381,40 @@ function attendanceTotal(f) {
     " overtime minutes. Only recorded days count.";
 }
 
+function salaryAt(employee, f) {
+  const { period, calendar } = f.elements;
+  let salary = employee.salary;
+  for (const row of employee.revisions.slice().reverse()) {
+    if (row[calendar.value] <= period.value) break;
+    salary = row.before;
+  }
+  return salary;
+}
+function revisePay(id) {
+  const e = S.staff.find((x) => x.id == id);
+  financialForm(
+    "Revise salary · " + esc(e.name),
+    "revise_pay",
+    hidden("employee", id) +
+      hidden("pay_version", e.revisions.length) +
+      salaryMonthFields() +
+      input("salary", "New monthly salary", e.salary / 100, "number") +
+      input("reason", "Reason", "", "text", "maxlength=250") +
+      '<div class="full">Changes apply from the first full month. Check gross pay before posting.' +
+      table(
+        ["Effective", "Previous", "New", "Reason"],
+        e.revisions.map((r) => [
+          "",
+          esc(r.effective),
+          money(r.before),
+          money(r.after),
+          esc(r.reason),
+        ]),
+      ) +
+      "</div>",
+    "Save revision",
+  );
+}
 function salaryMonthFields() {
   return (
     select(

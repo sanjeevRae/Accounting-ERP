@@ -65,6 +65,7 @@ def verify_periods(company):
     for key, records in (
         ("period_file", company.periodfile_set),
         ("branch_sheet", company.branchworksheet_set),
+        ("workpaper", company.workpaper_set),
         ("confirmation", company.balancecheck_set),
     ):
         linked = {
@@ -87,6 +88,33 @@ def verify_periods(company):
                     where,
                 )
         check(not linked, f"company {company.pk}, missing {key}")
+    settlements = {
+        r["doc"]: r["commission"]
+        for r in company.event_set.filter(result__has_key="commission").values_list(
+            "result", flat=True
+        )
+    }
+    periods = {}
+    for doc in (
+        company.document_set.filter(kind="expense", data__has_key="commission")
+        .order_by("day", "id")
+        .select_related("reversal")
+        .iterator()
+    ):
+        terms = doc.data["commission"]
+        where = f"company {company.pk}, commission {doc.number}"
+        check(settlements.pop(doc.id, None) == terms, where)
+        check(terms["start"] <= terms["end"] < str(doc.day) and 0 < terms["rate"] <= 10000, where)
+        check(round_ratio(terms["basis"] * terms["rate"], 10000) == doc.total > 0, where)
+        if not hasattr(doc, "reversal"):
+            periods.setdefault(terms["operator"], []).append((terms["start"], terms["end"]))
+    check(not settlements, f"company {company.pk}, missing commission")
+    for windows in periods.values():
+        windows.sort()
+        check(
+            all(a[1] < b[0] for a, b in zip(windows, windows[1:])),
+            f"company {company.pk}, commission overlap",
+        )
     for req in company.journalrequest_set.filter(two_stage=True).iterator():
         where = f"company {company.pk}, approval #{req.pk}"
         check(bool(req.first_approver_id) == bool(req.first_approved_at), where)
@@ -99,6 +127,73 @@ def verify_periods(company):
                 and req.voucher.author_id == req.reviewer_id,
                 where,
             )
+
+
+def verify_branches(c):
+    from books.branches import DUE
+    from books.models import Document
+
+    refs = set()
+    paired = {
+        str(k): r
+        for k, r in c.event_set.filter(result__has_key="branch_pair").values_list("key", "result")
+    }
+    for doc in (
+        c.document_set.filter(data__has_key="branch")
+        .prefetch_related("entries__account")
+        .iterator(chunk_size=250)
+    ):
+        b = doc.data["branch"]
+        where = f"company {c.pk}, paired voucher {doc.number}"
+        link = paired.pop(b["pair"], {})
+        check(
+            link.get("doc") == doc.pk
+            and link.get("branch_pair") == b["pair"]
+            and b["reference"].lower() not in refs,
+            where,
+        )
+        refs.add(b["reference"].lower())
+        other = Document.objects.filter(
+            pk=link.get("mirror"), company_id=b["peer"], data__branch__pair=b["pair"]
+        ).first()
+        check(
+            other
+            and other.company_id != c.pk
+            and (doc.day, doc.kind, doc.total, doc.author_id)
+            == (other.day, other.kind, other.total, other.author_id),
+            where,
+        )
+        remote = other.data["branch"]
+        check(
+            remote["peer"] == c.pk
+            and {remote["code"], b["code"]} == DUE.keys()
+            and all(b.get(k) == remote.get(k) for k in ("root", "undo", "reference")),
+            where,
+        )
+        if doc.kind == "reversal":
+            check(doc.reversal_of.data["branch"]["pair"] == b["undo"], where)
+            continue
+        expected = doc.total if (b["code"] == "BRREC") != bool(b["root"]) else -doc.total
+        lines = list(doc.entries.all())
+        check(
+            len(lines) == 2
+            and sum(e.amount for e in lines if e.account.code == b["code"]) == expected
+            and sum(e.amount for e in lines if e.account.book == "bank") == -expected,
+            where,
+        )
+        if b["root"]:
+            check(
+                c.document_set.filter(
+                    data__branch__pair=b["root"],
+                    data__branch__root="",
+                    day__lte=doc.day,
+                    total=doc.total,
+                    kind="journal",
+                    data__branch__code=b["code"],
+                ).exists(),
+                where,
+            )
+    check(not paired, f"company {c.pk}, paired transfers")
 
 
 def verify_bank(company):
@@ -258,6 +353,7 @@ class Command(BaseCommand):
             principal = Counter()
             installments = Counter()
             verify_bank(c)
+            verify_branches(c)
             verify_reviews(c)
             verify_periods(c)
             assets = c.document_set.filter(kind="asset").in_bulk()

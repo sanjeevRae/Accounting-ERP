@@ -52,6 +52,7 @@ const pages = {
   finance: ["Finance desk", "landmark"],
   resources: ["Payroll & assets", "briefcase-business"],
   reports: ["Reports", "chart-column"],
+  insights: ["Financial review", "chart-column"],
   periods: ["Period review", "calendar-check"],
   review: ["Review desk", "clipboard-check"],
   audit: ["Audit trail", "history"],
@@ -242,7 +243,7 @@ function render() {
   $("#app").innerHTML = `<aside>${brand}
  ${button(`<span class="companyLogo">${icon("building-2")}</span><span>${esc(S.company.name)}</span>${icon("chevrons-up-down")}`, "companies", "", "company")}
  <nav><small>Workspace</small>${["dashboard", "billing", "sales", "purchases", "expenses", "banking"].map(nav).join("")}
- <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", ...(canReview() ? ["periods"] : []), "operations", "resources", "controls", "reports"].map(nav).join("")}</nav>
+ <small>Management</small>${["contacts", "inventory", "accounting", "registers", "finance", ...(canReview() ? ["periods", "insights"] : []), "operations", "resources", "controls", "reports"].map(nav).join("")}</nav>
  <div class="bottom">${canReview() ? nav("review") : ""}${nav("audit")}${nav("settings")}</div>
  </aside><div class="veil" data-go="menu"></div>
  <main><div class="top">
@@ -270,6 +271,7 @@ function render() {
   document.title = pages[page][0] + " · Khata ERP";
   checkpoints.count();
   checkpoints.savePlace();
+  if (page === "insights" && canReview()) loadInsights();
   if (page === "periods" && canReview()) loadPeriod();
   if (page === "controls" && tab === "Branches")
     loadBranchHistory().catch((e) => toast(e.message));
@@ -679,6 +681,7 @@ function report() {
   }
 }
 function workspace() {
+  if (page === "insights" && canReview()) return financialView();
   if (page === "periods")
     return canReview()
       ? periodView()
@@ -873,7 +876,8 @@ function workspace() {
                 esc(e.department),
                 money(e.salary),
                 S.write
-                  ? button("Pay salary", "new:payroll:" + e.id, "", "link")
+                  ? button("Pay salary", "new:payroll:" + e.id, "", "link") +
+                    button("Revise salary", "revisePay:" + e.id, "", "link")
                   : "",
               ]),
             )
@@ -1166,7 +1170,7 @@ function detail(id) {
  ${documentTools(d)}
  ${billingDetail(d)}
  ${extras(d)}
- <footer>${button("Print", "print", "printer")}${S.write && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["accrual", "interest_receipt", "payroll", "staff_advance", "scrap", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ <footer>${button("Print", "print", "printer")}${S.write && !d.data.branch && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["accrual", "interest_receipt", "payroll", "staff_advance", "scrap", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,
@@ -1198,6 +1202,9 @@ function download(source = document) {
 }
 function go(dest, el) {
   const [key, arg, id] = dest.split(":");
+  if (key === "revisePay" && ownerOnly()) return revisePay(arg);
+  if (key === "materialsPlan") return materialPreview();
+  if (financialCommand(key, arg)) return;
   if (ledgerCommand(key, arg)) return;
   if (periodCommand(key, arg, id)) return;
   if (reviewAction(key, arg, id)) return;
@@ -1213,7 +1220,7 @@ function go(dest, el) {
       tab = "All transactions";
     }
     if (key === "ledger") {
-      if (page !== "reports" && page !== "periods") {
+      if (page !== "reports" && page !== "periods" && page !== "insights") {
         rangeFrom = S.docs.at(-1)?.day || S.fy;
         rangeTo = S.today;
       }

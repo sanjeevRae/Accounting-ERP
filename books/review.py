@@ -180,7 +180,7 @@ def template(m, data):
     require(
         d.kind == "journal"
         and not hasattr(d, "reversal")
-        and not any(d.data.get(k) for k in ("schedule", "migration", "source_id")),
+        and not any(d.data.get(k) for k in ("schedule", "migration", "source_id", "branch")),
         "Choose an active manual journal.",
     )
     name = field(data, "name", 80)
@@ -452,6 +452,42 @@ def workbook(m, start, end):
                 check.note,
             ],
         )
+    from .insights import relationships, trail
+
+    papers = sheet(
+        "Workpapers",
+        "Thread",
+        "Record",
+        "Type",
+        "Due",
+        "User",
+        "Recorded",
+        "Ledger",
+        "Contact",
+        "Voucher",
+        "Note",
+    )
+    for row in trail(c, start, end).iterator():
+        add(
+            papers,
+            [
+                row.root_id or row.pk,
+                row.pk,
+                row.kind,
+                row.due,
+                row.author.username,
+                localtime(row.created).isoformat(),
+                row.account.code if row.account else "",
+                row.party.name if row.party else "",
+                row.document.number if row.document else "",
+                row.note,
+            ],
+        )
+    related = sheet(
+        "Related parties", "Contact", "Relationship", "Opening Dr", "Debit", "Credit", "Closing Dr"
+    )
+    for name, note, *figures in relationships(c, start, end):
+        add(related, [name, note, *[v / 100 for v in figures]])
     output = SpooledTemporaryFile(max_size=1024 * 1024)
     wb.save(output)
     output.seek(0)

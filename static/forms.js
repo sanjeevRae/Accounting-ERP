@@ -68,6 +68,8 @@ const vatFor = (day) =>
 const memoField = (optional) =>
   `<div class="full">${input("memo", optional ? "Notes (optional)" : "Description", "", "text", "maxlength=350", optional)}</div>`;
 const controls = [
+  "BRREC",
+  "BRPAY",
   "GRNI",
   "SHIPPED",
   "INTREC",
@@ -449,6 +451,7 @@ function form(kind, id) {
       const employee = S.staff.find((e) => e.id == id);
       body =
         hidden("employee", id) +
+        hidden("pay_version", employee.revisions.length) +
         attendanceFields() +
         salaryMonthFields() +
         body
@@ -926,8 +929,14 @@ document.addEventListener("input", (e) => {
     ["payment", "receipt"].includes(t.form.dataset.type)
   )
     allocations();
-  if (t.form?.dataset.type === "payroll" && t.form.elements.use_attendance)
-    attendanceTotal(t.form);
+  if (t.form?.dataset.type === "payroll" && t.form.elements.use_attendance) {
+    const f = t.form;
+    if (t.name === "period" && t.value) {
+      const employee = S.staff.find((e) => e.id == f.elements.employee.value);
+      f.elements.amount.value = (salaryAt(employee, f) / 100).toFixed(2);
+    }
+    attendanceTotal(f);
+  }
   if (t.form) calculate();
 });
 document.addEventListener("submit", async (e) => {
