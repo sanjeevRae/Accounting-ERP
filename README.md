@@ -1,5 +1,8 @@
 # Khata ERP
 
+**[Open the illustrated Khata ERP user manual (PDF)](docs/Khata-ERP-User-Manual.pdf)**
+Follow 200 tasks with numbered screenshots and examples from a practice company. Use the clickable contents on page 2 or choose your role on page 219. For a migration rehearsal, start on page 40 with the [practice exports](docs/import-examples/README.md).
+
 Khata is a Nepal-focused accounting and operations pilot. It uses Django 5.2, SQLite for local development and PostgreSQL for the VPS deployment. Start with the [delivery checklist](docs/roadmap.md), [VPS runbook](docs/vps.md) and [release audit](docs/release.md). Use sample data until the go-live checks are complete.
 
 Use **Period review** for reconciliations, audit samples, balance confirmations, tax checks and independent sign-off. Follow the [month-end guide](docs/development-plan.md) for setup, review and recovery.
