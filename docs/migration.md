@@ -23,17 +23,28 @@ For Tally contacts, the wizard also reads well-formed ledger master XML with dir
 | --- | --- | --- |
 | Additional accounts | code, name, kind | New numeric codes only. Asset, Liability, Equity, Income or Expense. Optional book is cash or bank on assets. Optional group is a reporting label. |
 | Contacts | name, kind | Customer or supplier. Optional pan, contact, address, limit. Credit limit is for customers only. Use distinct names for dual roles. |
-| Items | sku, name, unit, price, stock, taxable | Selling price, yes/no for stock, yes/no/zero for VAT. Optional reorder in whole units. |
+| Items | sku, name, unit, price, stock, taxable | Selling price, yes/no for stock, yes/no/zero for VAT. Optional reorder in whole units. Optional tracking accepts none, batch or serial. |
 | Warehouses | name | Main already exists. |
 | Bills | party, reference, due, amount | Exact contact name, original reference, original due date, positive remaining amount. Due dates can predate cutover. |
 | Advances | party, reference, amount | Positive unused amount. Reference must be unique per party across bills and advances. |
-| Stock | sku, warehouse, qty, value | One positive quantity and total carrying value per stocked SKU and location. No recalculation from selling price. |
+| Stock | sku, warehouse, qty, value | Enter positive quantity and total carrying value per SKU and location. For tracked items add lot and split by batch or serial. Optional manufactured and expiry dates use YYYY-MM-DD. |
 | Assets | reference, name, acquired, cost, accumulated, residual, months | Original cost and date, previous book depreciation, residual, remaining life in months. Zero months requires no remaining depreciable basis. Next installment starts in the month after cutover. |
 | Trial balance | code, debit, credit | Full balance sheet with one nonzero side per source ledger. Use **Match ledgers** to associate old numbers or names with Khata codes. Multiple same-side balances can share a target. Never map to 3300. |
 
 Check suggested columns, explicitly confirm ignored columns and verify every ledger mapping. Uploaded rows are validated on the server. Review the sample rows, counts, warnings, totals and the full original files. The preview shows up to three sample rows per section. The ledger preview includes every target account balance. Correct any file errors and preview again. For a reviewed financial import, a separate accountant opens **Review import** in the same company with identical files, date, source and mappings, checks the receipt prefix against the owner’s preview, and selects **Approve import**. Share that code privately with the owner. The owner confirms the import. Review codes expire after 30 minutes.
 
 ## Example and reconciliation
+
+For tracked stock, identify the SKU’s tracking type on the items sheet or use an existing tracked item. Use one row per batch per warehouse. Reuse the same dates for the same batch across locations. Use one unit per serial and list each serial once per SKU across all locations. Codes are uppercased. Leave lot and dates empty on untracked rows. Expired stock and future manufacture dates relative to the opening date are rejected. The values of all rows combined must match inventory account 1200. Reversing an untouched opening retains the lot records and offsets each lot’s quantity and value.
+
+For example, if PAPER uses batch tracking and PHONE uses serial tracking, this stock sheet contributes NPR 50,300 to account 1200.
+
+```csv
+sku,warehouse,qty,value,lot,manufactured,expiry
+PAPER,Main,2,200,A,,
+PAPER,Main,1,100,B,,
+PHONE,Main,1,50000,SN101,,
+```
 
 A business starts with NPR 1,000 in the bank, an NPR 200 customer invoice, NPR 300 in stock and an NPR 100 unpaid supplier bill. The equity credit is NPR 1,400. Use existing contacts and items or include them with the import. Check the totals against the source.
 

@@ -122,6 +122,47 @@ class MigrationTests(TestCase):
             dict(action=action, key=str(uuid4()), day=str(localdate()), **fields),
         )
 
+    def test_tracked_opening_round_trip(self):
+        files = self.payload["files"]
+        files["items"]["text"] = (
+            "sku,name,unit,price,stock,taxable,tracking\nP1,Paper,kg,30,yes,zero,batch\nP2,Pen,pc,5,yes,yes,serial"
+        )
+        header = "sku,warehouse,qty,value,lot,manufactured,expiry\n"
+        files["stock"]["text"] = (
+            header
+            + f"P1,Shop,1.333,4,A,{self.day},\nP1,Main,1,3,A,{self.day},\nP2,Shop,1,3.01,S1,,"
+        )
+        request = self.request()
+        self.assertFalse(self.c.lot_set.exists())
+        receipt = execute(self.owner, self.c.pk, request)["migration"]
+        self.assertEqual(self.c.lot_set.count(), 2)
+        call_command("verify_books", stdout=StringIO())
+        self.post("opening_undo", digest=receipt["digest"], memo="Correction")
+        call_command("verify_books", stdout=StringIO())
+        for k in ["accounts", "warehouses", "contacts", "items"]:
+            del files[k]
+        execute(self.owner, self.c.pk, self.request())
+        self.assertEqual(self.c.lot_set.count(), 2)
+        pen = self.c.product_set.get(sku="P2")
+        self.post("pos", warehouse="Shop", lines=[dict(product=pen.pk, qty=1, price=5, lot="S1")])
+        call_command("verify_books", stdout=StringIO())
+
+    def test_invalid_tracked_openings(self):
+        files = self.payload["files"]
+        files["items"]["text"] = (
+            "sku,name,unit,price,stock,taxable,tracking\nP1,Pen,pc,30,yes,zero,serial"
+        )
+        for rows, message in [
+            ("P1,Main,1,10.01,,", "one batch"),
+            ("P1,Main,2,10.01,X,", "one unit"),
+            ("P1,Main,1,5,X,\nP1,Shop,1,5.01,x,", "Duplicate"),
+            ("P1,Main,1,10.01,X,2001-01-01", "expired"),
+        ]:
+            files["stock"]["text"] = "sku,warehouse,qty,value,serial,expiry\n" + rows
+            with self.assertRaisesRegex(ValueError, message):
+                self.request()
+        self.assertFalse(self.c.lot_set.exists())
+
     def test_complete_cutover_and_followup(self):
         result = self.api("import_preview").json()
         self.assertEqual(result["total"], 42102)

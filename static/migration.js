@@ -16,7 +16,7 @@ async function migrationWizard(saved = null) {
     ],
     items: [
       "Items & services",
-      "Use yes or no for stock. For taxable use yes, no (exempt) or zero (zero-rated). Price is the selling price.",
+      "Use yes or no for stock. For taxable use yes, no (exempt) or zero (zero-rated). Price is the selling price. Optional tracking for stock is none, batch or serial.",
     ],
     warehouses: [
       "Warehouses",
@@ -32,7 +32,7 @@ async function migrationWizard(saved = null) {
     ],
     stock: [
       "Stock by location",
-      "One row per SKU and warehouse. Enter quantity and total carrying value, not unit price. Include the full value in 1200.",
+      "Enter quantity and total carrying value per SKU and warehouse. Split tracked items by lot, with one unit per serial. Optional manufactured and expiry dates use YYYY-MM-DD. Include the full value in 1200.",
     ],
     assets: [
       "Fixed assets",

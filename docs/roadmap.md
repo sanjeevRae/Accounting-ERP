@@ -36,6 +36,8 @@ See the [workflow guide](financial-review.md) for posting rules and report scope
 
 ## Migration center
 
+- [x] Import opening batches and serials, validate dates and quantities and reverse per lot.
+
 - [x] Add source profiles, Tally XML voucher conversion, ledger suggestions and [practice files](import-examples/README.md). Match all eight source accounts in an isolated Compose rehearsal.
 - [x] Preview historical transactions across batches, compare closing ledgers to an independent trial balance and block mismatches.
 - [x] Add a resumable background worker, encrypted opening checkpoints, inspection of converted lines, owner and reviewer controls and guarded reversal of untouched financial openings.
@@ -153,7 +155,7 @@ The pilot delivers selected workflows across the requested modules. These accept
 | Billing | Live QR collection, provider confirmation, live email delivery verification, flexible page design and offline cold start with device conflict handling |
 | Ledger | Templates for non-journal vouchers, group consolidation across different charts, trade eliminations and cross-branch trading |
 | Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts and leave carryover |
-| Stock | Tracked opening imports, date-specific lots within a single purchase line |
+| Stock | Date-specific lots within a single purchase line |
 | Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |
 | Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and correction of openings with later activity |
 | Analysis | Cost classification beyond COGS for break-even, operating-only cash burn and comparisons across heterogeneous charts |

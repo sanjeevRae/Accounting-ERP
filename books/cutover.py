@@ -13,7 +13,7 @@ from django.utils.timezone import localdate
 
 from .engine import CHART, LIMIT, PREFIX, amount, field, pan, read_day, require
 from .import_files import records
-from .models import Account, Document, Entry, Movement, Party, Product, Warehouse
+from .models import Account, Document, Entry, Lot, Movement, Party, Product, Warehouse
 
 DETAIL_CODES = {"1100", "1200", "1400", "1500", "1510", "2000", "2400"}
 TAX_CODES = {"1300", "1310", "2100", "2200"}
@@ -60,9 +60,17 @@ class Plan:
         self.contacts = {p.name.casefold(): p for p in c.party_set.all()}
         self.items = {p.sku.upper(): p for p in c.product_set.all()}
         self.warehouses = {w.name.casefold(): w for w in c.warehouse_set.all()}
-        self.new = {model: [] for model in (Account, Party, Product, Warehouse)}
+        self.new = {model: [] for model in (Account, Party, Product, Warehouse, Lot)}
         self.refs = set()
         self.locations = set()
+        self.lots = {}
+        if "stock" in data.get("files", {}):
+            # An opening reversal retains the lot and its original dates.
+            self.lots = {
+                (lot.product.sku.upper(), lot.code): lot
+                for lot in c.lot_set.select_related("product")
+            }
+        self.serials = set()
         self.vouchers = []
         self.counts = Counter()
         self.numbers = Counter()
@@ -193,6 +201,11 @@ class Plan:
             stock in ("yes", "no") and tax in ("yes", "no", "zero"),
             "Use yes/no for stock and yes/no/zero for taxable.",
         )
+        tracking = field(row, "tracking", 8, False).lower() or "none"
+        require(
+            tracking == "none" or (stock == "yes" and tracking in ("batch", "serial")),
+            "Use none, batch or serial for stocked items. Services require none.",
+        )
         reorder = number(row, "reorder", 1, blank=True)
         require(reorder <= 2147483647, "Reorder quantity out of range.")
         obj = Product(
@@ -205,6 +218,7 @@ class Plan:
             taxable=tax == "yes",
             zero_rated=tax == "zero",
             reorder=reorder,
+            tracking=tracking,
         )
         self.items[sku] = obj
         self.new[Product].append(obj)
@@ -277,17 +291,45 @@ class Plan:
         warehouse = row["warehouse"]
         location = self.warehouses.get(warehouse.casefold())
         require(location and warehouse == location.name, "Use the exact warehouse name.")
-        key = (sku, warehouse)
+        code = field(row, "lot", 60, False).upper()
+        key = (sku, warehouse, code)
         unique(self.locations, key)
         self.locations.add(key)
         qty = number(row, "qty", 1000)
         value = number(row, "value")
         require(qty > 0 and value > 0, "Enter a positive quantity and total carrying value.")
-        require(
-            item.tracking == "none",
-            "Tracked opening quantities need lot details. Use an untracked opening SKU.",
-        )
-        move = Movement(warehouse=warehouse, product=item, quantity=qty, value=value)
+        lot = None
+        made = dated(row, "manufactured") if row.get("manufactured") else None
+        expiry = dated(row, "expiry") if row.get("expiry") else None
+        if item.tracking == "none":
+            require(
+                not code and not made and not expiry,
+                "Enable tracking before importing lot details.",
+            )
+        else:
+            require(
+                code and len(code) <= 60 and not any(ch in code for ch in ",:"),
+                "Enter one batch or serial code per row, without commas or colons.",
+            )
+            require(not made or made <= self.day, "Manufacture date exceeds cutover date.")
+            require(not expiry or expiry >= self.day, "Cannot receive expired opening stock.")
+            identity = (sku, code)
+            if item.tracking == "serial":
+                require(qty == 1000, "Enter one unit per serial number.")
+                unique(self.serials, identity)
+                self.serials.add(identity)
+            lot = self.lots.get(identity)
+            if lot:
+                require(
+                    (lot.manufactured, lot.expiry) == (made, expiry), "Existing batch dates differ."
+                )
+            else:
+                lot = Lot(
+                    company=self.company, product=item, code=code, manufactured=made, expiry=expiry
+                )
+                self.new[Lot].append(lot)
+                self.lots[identity] = lot
+        move = Movement(warehouse=warehouse, product=item, quantity=qty, value=value, lot=lot)
         self.voucher(
             "count",
             {"1200": value, "3300": -value},
@@ -550,6 +592,7 @@ def rollback(company, user, data):
                 document_id=targets[m.document_id],
                 warehouse=m.warehouse,
                 product_id=m.product_id,
+                lot_id=m.lot_id,
                 quantity=-m.quantity,
                 value=-m.value,
             )
@@ -567,7 +610,7 @@ def rollback(company, user, data):
     )
     require(
         not Movement.objects.filter(document__company=company)
-        .values("product_id", "warehouse")
+        .values("product_id", "warehouse", "lot_id")
         .annotate(q=Sum("quantity"), v=Sum("value"))
         .exclude(q=0, v=0)
         .exists(),
