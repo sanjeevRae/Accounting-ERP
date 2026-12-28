@@ -146,14 +146,18 @@ def extra_voucher(c, kind, data, day, warehouse, cash):
         v.memo = field(data, "memo", 350)
         require(p.stock and data.get("qty") not in ("", None), "Enter the physical stock count.")
         units, value = stock(p, day, warehouse)
+        if "expected_qty" in data:
+            require(str(data["expected_qty"]) == str(units), "Stock changed. Reload and recount.")
         delta = amount(data["qty"], 1000) - units
         require(delta, "Stock already agrees with this count.")
         if delta > 0:
             cost = rounded(amount(data.get("price")) * delta, 1000)
+            require(cost > 0, "Enter a unit cost for the stock increase worth at least one paisa.")
         else:
             from .inventory import issue_cost
 
             cost = -issue_cost(p, warehouse, units, value, -delta)
+        v.info.update(counted=units + delta, previous=units, product=p.pk, item_name=p.name)
         offset = "3300" if data.get("opening") == "yes" else "5800"
         require(
             offset != "3300" or not p.movement_set.filter(warehouse=warehouse).exists(),

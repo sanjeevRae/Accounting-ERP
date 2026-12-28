@@ -42,6 +42,111 @@ def attributes(data):
     )
 
 
+def save_item(c, data):
+    editing = data["action"] == "edit_product"
+    p = fetch(Product, c, data.get("product")) if editing else None
+    if editing:
+        require(
+            str(data.get("revision")) == str(p.revision), "Item changed. Reload before editing."
+        )
+        require(
+            all(
+                k in data
+                for k in (
+                    "price",
+                    "stock",
+                    "taxable",
+                    "tracking",
+                    "reorder",
+                    "costing",
+                    "units",
+                    "variant",
+                    "minimum",
+                    "mrp",
+                    "buy",
+                    "free",
+                )
+            ),
+            "Submit the complete item form.",
+        )
+    require(data.get("stock", "no") in ("yes", "no"), "Choose a valid inventory type.")
+    require(data.get("taxable", "no") in ("yes", "no", "zero"), "Choose a VAT treatment.")
+    tracking = data.get("tracking", "none")
+    require(
+        tracking == "none" or (tracking in ("batch", "serial") and data.get("stock") == "yes"),
+        "Tracking requires a stock item.",
+    )
+    unit = field(data, "unit", 20)
+    values = dict(
+        **attributes({**data, "unit": unit}),
+        tracking=tracking,
+        name=field(data, "name", 120),
+        sku=field(data, "sku", 40).upper(),
+        unit=unit,
+        price=amount(data.get("price")),
+        stock=data.get("stock") == "yes",
+        taxable=data.get("taxable") == "yes",
+        zero_rated=data.get("taxable") == "zero",
+        reorder=amount(data.get("reorder"), 1),
+    )
+    require(values["reorder"] <= 2147483647, "Low stock threshold exceeds the limit.")
+    sku = values["sku"]
+    require(len(sku) <= 40, "SKU is too long.")
+    require(
+        not c.product_set.filter(sku=sku).exclude(pk=p.pk if p else None).exists(),
+        "This SKU is already in use.",
+    )
+    if not editing:
+        p = c.product_set.create(**values)
+        return "Added item " + sku, {"id": p.pk}
+
+    changes = {k: [getattr(p, k), v] for k, v in values.items() if getattr(p, k) != v}
+    require(changes, "No item changes to save.")
+    structural = changes.keys() & {"unit", "tracking", "stock", "costing"}
+    if structural:
+        require(
+            not p.movement_set.exists(),
+            "Unit, tracking, item type and costing are fixed after stock activity.",
+        )
+        require(
+            not c.recipe_set.filter(materials__has_key=str(p.pk)).exists()
+            and not p.recipe_set.exists()
+            and not p.job_set.exists()
+            and not p.reservation_set.exists(),
+            "This item is used in production or reservations. Create a new item instead.",
+        )
+        # Returns use the original item's stock flag even for services without movements.
+        if "stock" in changes or "unit" in changes:
+            lines = c.document_set.filter(kind__in=["sale", "purchase", "pos"]).values_list(
+                "data__lines", flat=True
+            )
+            require(
+                not any(r.get("product") == p.pk for rows in lines.iterator() for r in rows or []),
+                "Unit and item type are fixed after invoicing.",
+            )
+    if structural or changes.keys() & {"taxable", "zero_rated"}:
+        orders = c.order_set.filter(status__in=["Pending", "Approved", "Partial"])
+        require(
+            not any(
+                r["product"] == p.pk
+                for rows in orders.values_list("details__lines", flat=True).iterator()
+                for r in rows
+            ),
+            "Finish or reject open orders before changing tax or stock settings.",
+        )
+    message = f"Edited item {p.sku}"
+    if "sku" in changes:
+        message += f" → {sku}"
+    if "price" in changes:
+        message += f" · NPR {p.price / 100:,.2f} → {values['price'] / 100:,.2f}"
+    message += " · " + ", ".join(changes)
+    for k in changes:
+        setattr(p, k, values[k])
+    p.revision += 1
+    p.save(update_fields=[*changes, "revision"])
+    return message, {"id": p.pk, "changes": changes}
+
+
 def issue_cost(product, warehouse, units, value, q):
     if product.costing != "fifo":
         return rounded(value * q, units)

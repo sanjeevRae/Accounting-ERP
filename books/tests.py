@@ -3282,6 +3282,128 @@ class PostingTests(TestCase):
             self.assertEqual(remaining(doc), 9000)
         self.reconcile()
 
+    def edit_item(self, **kw):
+        data = dict(
+            product=self.item,
+            revision=1,
+            name="Blue paper",
+            sku="n2",
+            price="115.25",
+            stock="yes",
+            taxable="zero",
+            unit="pcs",
+            tracking="none",
+            reorder=4,
+            costing="average",
+            units="Box=12",
+            variant="Blue",
+            minimum=0,
+            mrp=0,
+            buy=0,
+            free=0,
+        )
+        return self.do("edit_product", **{**data, **kw})
+
+    def test_item_history(self):
+        self.buy()
+        old = self.sale(2)
+        original = old.data.copy()
+        key = str(uuid4())
+        result = self.edit_item(key=key)
+        self.assertEqual(self.edit_item(key=key), result)
+        self.assertEqual(result["changes"]["price"], [10000, 11525])
+        product = self.c.product_set.get(pk=self.item)
+        self.assertEqual((product.revision, product.sku, product.units), (2, "N2", {"Box": 12}))
+        self.assertEqual(stock(product, localdate()), (8000, 32000))
+        old.refresh_from_db()
+        self.assertEqual(old.data, original)
+        self.assertEqual(self.sale().tax, 0)
+        credit = self.do("credit", against=old.pk, product=self.item, qty=1, memo="Returned")
+        self.assertEqual(credit.tax, 1300)
+        with self.assertRaisesRegex(ValueError, "Reload"):
+            self.edit_item(price=5)
+        with self.assertRaisesRegex(ValueError, "fixed"):
+            self.edit_item(revision=2, unit="new")
+        self.reconcile()
+
+    def test_item_guards(self):
+        with self.assertRaisesRegex(ValueError, "already in use"):
+            self.edit_item(sku="s1")
+        with self.assertRaisesRegex(ValueError, "Tracking"):
+            self.edit_item(stock="no", tracking="serial")
+        with self.assertRaisesRegex(ValueError, "valid positive"):
+            self.edit_item(price=-1)
+        other = create_company(self.user, {"name": "Other"})
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            execute(
+                self.user,
+                other.pk,
+                dict(action="edit_product", key=str(uuid4()), product=self.item),
+            )
+        self.edit_item(unit="sheet", costing="fifo")
+        self.do("product_policy", product=self.item, costing="fifo", revision=2)
+        with self.assertRaisesRegex(ValueError, "Reload"):
+            self.edit_item(revision=2)
+        with self.assertRaisesRegex(ValueError, "Reload"):
+            self.do("product_policy", product=self.item, revision=2)
+        self.do("order", party=self.supplier, lines=[dict(product=self.item, qty=2, price=20)])
+        with self.assertRaisesRegex(ValueError, "open orders"):
+            self.edit_item(revision=3, unit="sheet", costing="fifo", taxable="yes")
+        self.do("sale", party=self.customer, lines=[dict(product=self.service, qty=1, price=12)])
+        with self.assertRaisesRegex(ValueError, "invoicing"):
+            self.edit_item(product=self.service, unit="hr", sku="S1")
+
+    def test_item_permissions(self):
+        user = User.objects.create_user("staff")
+        self.do("member", username="staff", role="Accountant")
+        count = self.do("count", product=self.item, qty=1, price=10, memo="Count")
+        for action in ("count", "edit_product", "reversal"):
+            with self.assertRaisesRegex(ValueError, "owner"):
+                execute(
+                    user,
+                    self.c.pk,
+                    dict(
+                        key=str(uuid4()),
+                        action=action,
+                        product=self.item,
+                        original=count.pk,
+                        day=self.day,
+                        memo="Adjust",
+                        qty=2,
+                        price=5,
+                    ),
+                )
+        self.assertEqual(self.balance("1200"), 1000)
+
+    def test_tracked_counts(self):
+        self.edit_item(tracking="serial")
+        data = dict(product=self.item, price=100, memo="Count")
+        opening = self.do("count", **data, qty=2, lot="A,B", opening="yes", expected_qty=0)
+        self.assertEqual(opening.moves.count(), 2)
+        with self.assertRaisesRegex(ValueError, "recount"):
+            self.do("count", **data, qty=3, lot="C", expected_qty=0)
+        with self.assertRaisesRegex(ValueError, "Serial"):
+            self.do("count", **data, qty=3, lot="A")
+        with self.assertRaisesRegex(ValueError, "Unknown batch"):
+            self.do("count", **data, qty=1, lot="C")
+        decrease = self.do("count", **data, qty=1, lot="A", expected_qty=2000)
+        self.assertEqual(self.balance("5800"), 10000)
+        self.reverse(decrease)
+        self.assertEqual(self.balance("1200"), 20000)
+        self.reconcile()
+
+    def test_batch_counts(self):
+        self.edit_item(tracking="batch")
+        data = dict(product=self.item, memo="Count")
+        with self.assertRaisesRegex(ValueError, "unit cost"):
+            self.do("count", **data, qty=4, price=0, lot="A")
+        self.do("count", **data, qty=4, price=10, lot="A:1.5,B:2.5")
+        with self.assertRaisesRegex(ValueError, "Insufficient"):
+            self.do("count", **data, qty=2, lot="A")
+        self.do("count", **data, qty=2, lot="B")
+        self.assertEqual(self.balance("1200"), 2000)
+        self.reconcile()
+
     def test_transfer_count_production(self):
         self.do("warehouse", name="Shop")
         self.do("count", product=self.item, qty=20, price=10, opening="yes", memo="Opening")

@@ -64,6 +64,7 @@ class Party(Owned):
 
 
 class Product(Owned):
+    revision = models.PositiveIntegerField(default=1)
     costing = models.CharField(max_length=8, default="average")
     variant = models.CharField(max_length=80, blank=True)
     units = models.JSONField(default=dict)

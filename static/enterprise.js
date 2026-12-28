@@ -182,6 +182,7 @@ function controlForm(kind, id) {
     case "product_policy":
       body =
         hidden("product", id) +
+        hidden("revision", S.i[id].revision) +
         note(S.i[id].sku + " · " + S.i[id].name) +
         stockPolicy(S.i[id]);
       break;

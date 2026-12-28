@@ -494,6 +494,15 @@ function documents(docs) {
 function openBalance(p) {
   return S.outstanding.get(p.id) || 0;
 }
+function itemActions(p) {
+  if (!ownerOnly()) return "";
+  return (
+    '<div class="actions">' +
+    writeBtn("Edit item", "edit_product:" + p.id) +
+    (p.stock ? writeBtn("Adjust stock", "count:" + p.id) : "") +
+    "</div>"
+  );
+}
 function itemStock(p) {
   return S.stockIndex.get(p.id) || [];
 }
@@ -806,11 +815,19 @@ function workspace() {
       body =
         tab === "Stock movements"
           ? table(
-              ["Item", "Date", "Voucher", "Quantity", "Cost change"],
+              [
+                "Item",
+                "Warehouse",
+                "Date",
+                "Voucher",
+                "Quantity",
+                "Cost change",
+              ],
               S.docs.flatMap((d) =>
                 d.moves.map((m) => [
                   "doc:" + d.id,
                   esc(S.i[m.product].name),
+                  esc(m.warehouse),
                   d.day,
                   d.number,
                   m.qty / 1000,
@@ -819,7 +836,15 @@ function workspace() {
               ),
             )
           : table(
-              ["SKU", "Item", "Tax", "Selling price", "On hand", "Stock value"],
+              [
+                "SKU",
+                "Item",
+                "Tax",
+                "Selling price",
+                "On hand",
+                "Stock value",
+                ...(ownerOnly() ? ["<span data-no-export>Actions</span>"] : []),
+              ],
               S.items
                 .filter(
                   (p) =>
@@ -833,6 +858,9 @@ function workspace() {
                   money(p.price),
                   p.stock ? quantity(p) + " " + esc(p.unit) : "Service",
                   money(sum(itemStock(p), (m) => m.value)),
+                  ...(ownerOnly()
+                    ? ["<div data-no-export>" + itemActions(p) + "</div>"]
+                    : []),
                 ]),
             );
   } else if (page === "resources") {
@@ -1170,7 +1198,7 @@ function detail(id) {
  ${documentTools(d)}
  ${billingDetail(d)}
  ${extras(d)}
- <footer>${button("Print", "print", "printer")}${S.write && !d.data.branch && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["accrual", "interest_receipt", "payroll", "staff_advance", "scrap", "writeoff"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
+ <footer>${button("Print", "print", "printer")}${S.write && !d.data.branch && (ownerOnly() || (!d.data.source_id && !d.data.migration && !["accrual", "interest_receipt", "payroll", "staff_advance", "scrap", "writeoff", "count"].includes(d.kind) && !(d.kind === "journal" && (S.reviewJournals || d.data.schedule)))) && !d.reversed && !["quote", "reversal", "year_end"].includes(d.kind) ? button("Reverse", "new:reversal:" + id, "undo-2") : ""}
  ${S.write && payable ? button(d.kind === "sale" ? "Record receipt" : "Record payment", "new:" + (d.kind === "sale" ? "receipt" : "payment") + ":" + id, "", "primary") : ""}
  ${S.write && d.kind === "quote" && !d.converted ? button("Create invoice", "new:sale:" + id, "", "primary") : ""}</footer>`,
     true,
@@ -1184,6 +1212,7 @@ function download(source = document) {
   ]
     .map((row) =>
       [...row.cells]
+        .filter((cell) => !cell.querySelector("[data-no-export]"))
         .map((c) => {
           let s = c.innerText.trim();
           if (/^[=@+\-]/.test(s) && !/^[-+][\d,.]+$/.test(s)) s = "'" + s;
@@ -1420,16 +1449,47 @@ function go(dest, el) {
         true,
       );
       break;
-    case "product":
+    case "product": {
+      const p = S.i[arg];
       show(
-        esc(S.i[arg].name),
-        button("Barcode label", "labels:" + arg, "printer") +
+        esc(p.name),
+        '<div class="spread">' +
+          itemActions(p) +
+          button("Barcode label", "labels:" + arg, "printer") +
+          "</div>" +
+          "<p>" +
+          esc(p.sku) +
+          " · NPR " +
+          fmt(p.price) +
+          " / " +
+          esc(p.unit) +
+          "</p>" +
+          (p.stock
+            ? table(
+                ["Warehouse", "On hand", "Stock value"],
+                S.warehouses.map((w) => {
+                  const moves = itemStock(p).filter((m) => m.warehouse === w);
+                  return [
+                    "",
+                    esc(w),
+                    sum(moves, (m) => m.qty) / 1000,
+                    money(sum(moves, (m) => m.value)),
+                  ];
+                }),
+              )
+            : "") +
+          "<h3>History</h3>" +
           documents(
-            S.docs.filter((d) => d.data.lines?.some((r) => r.product == arg)),
+            S.docs.filter(
+              (d) =>
+                d.moves.some((m) => m.product === p.id) ||
+                d.data.lines?.some((r) => r.product === p.id),
+            ),
           ),
         true,
       );
       break;
+    }
     case "csv":
       download();
       break;

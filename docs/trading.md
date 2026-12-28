@@ -1,5 +1,15 @@
 # Billing and operations
 
+## Edit an item and count stock
+
+As Owner, open **Inventory → Items** or **Low stock**. Choose **Edit item** to change the SKU, name, default selling price, VAT treatment, low stock threshold or pack and promotion settings. Prices are in NPR. Price list overrides remain in Billing. Existing invoice lines keep their recorded names, prices and tax. Check open drafts before posting. Changing the SKU also changes scanner lookup, so replace printed labels.
+
+Choose **Adjust stock** to enter a physical count at one warehouse. Enter the actual quantity in base units, including zero for an empty shelf. For example, if the screen shows 3 and you counted 5, enter 5 and the acquisition cost per extra unit. A decrease uses the existing valuation method. Add a reason. Opening inventory is available for an unused item at that warehouse and offsets account 3300. Subsequent adjustments use 5800. Review the voucher and item history after saving.
+
+For tracked stock, list codes for the difference only. To add two serials enter `S1,S2`. To remove five units from two batches enter `A:2,B:3`. Use matching manufacture and expiry dates when adding to an existing batch. Select an item to check each warehouse’s current quantity and value.
+
+Unit, inventory type, tracking and valuation are locked after stock movements. Finish or reject affected open orders before changing VAT or stock settings. If a save reports changed data, reload and review the latest record or recount the stock.
+
 ## Counter sales
 
 Open **Billing** in the sidebar. Owners and accountants can post. The [Cashier role](review-desk.md) has a separate register. F2 opens a POS sale and F4 opens a credit invoice. Choose **Open register** to track drawer cash by cashier. Sales made without a register still post to the ledger. The initial payment account defaults to bank 1010. Select your cash ledger for notes and coins.
@@ -15,7 +25,7 @@ Open **Billing** in the sidebar. Owners and accountants can post. The [Cashier r
 
 ## Stock and production
 
-Set **Stock tracking** when adding a stocked item. For batches and serial numbers, buy before selling. On purchase, enter the identifier and optional manufacture and expiry dates. Reuse the same dates for additional purchases of an existing batch. Each SKU appears once per voucher. Use comma-separated codes for multiple serials or batch quantities as described in the [Control desk guide](control-desk.md). A serial represents exactly one unit. Tracked stock supports orders, purchases, sales, transfers, returns and reversals. Count adjustments, opening stock imports and manufacturing require untracked items. Costing defaults to moving average by warehouse. Choose FIFO before the first movement if needed.
+Set **Stock tracking** when adding a stocked item. Receive or count batches and serials before selling. On purchase, enter the identifier and optional manufacture and expiry dates. Reuse the same dates for additional purchases of an existing batch. Each SKU appears once per voucher. Use comma-separated codes for multiple serials or batch quantities as described in the [Control desk guide](control-desk.md). A serial represents exactly one unit. Tracked stock supports orders, purchases, sales, transfers, returns and reversals. Opening stock imports and manufacturing require untracked items. Costing defaults to moving average by warehouse. Choose FIFO before the first movement if needed.
 
 **Billing → Batches & serials** shows available quantity, expiry alerts within 30 days and movement history. Sales after the recorded expiry date are blocked. **Reorder** suggests whole units using the previous 30 days of net sales plus the threshold less stock on hand. Review for expiry, open orders, fractional units and lead times. The supplier comparison uses the latest active purchase line per supplier, net of VAT and discounts.
 
@@ -33,4 +43,4 @@ In **Inventory → Production**, owners save numbered bills of materials. Select
 
 ## Operations and limitations
 
-Use the [history import guide](migration.md#historical-vouchers) for prior transactions. On upgrade, take a backup and apply all migrations through 0022, deploy matching static assets, run `verify_books` and check the [VPS runbook](vps.md). Existing products use standard tracking. A new deployment can enforce MFA with `KHATA_REQUIRE_MFA=1`. Changing a password invalidates other sessions. Production monitors and off-site storage need configuration on the target host.
+Use the [history import guide](migration.md#historical-vouchers) for prior transactions. On upgrade, take a backup and apply all migrations through 0023, deploy matching static assets, run `verify_books` and check the [VPS runbook](vps.md). Existing products use standard tracking. A new deployment can enforce MFA with `KHATA_REQUIRE_MFA=1`. Changing a password invalidates other sessions. Production monitors and off-site storage need configuration on the target host.

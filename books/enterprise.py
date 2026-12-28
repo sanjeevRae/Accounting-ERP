@@ -291,7 +291,13 @@ def enterprise(c, member, data):
         )
         for k, v in fields.items():
             setattr(product, k, v)
-        product.save(update_fields=list(fields))
+        if "revision" in data:
+            require(
+                str(data["revision"]) == str(product.revision),
+                "Item changed. Reload before editing.",
+            )
+        product.revision += 1
+        product.save(update_fields=[*fields, "revision"])
         return "Changed stock policy " + product.sku, {}
     if a == "tax_policy":
         name = field(data, "name", 80)

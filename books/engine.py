@@ -1194,6 +1194,7 @@ def execute(user, cid, data):
         "warehouse",
         "project",
         "count",
+        "edit_product",
     ):
         require(role == "Owner", "Only the owner can change these settings.")
     from .enterprise import actions, enterprise
@@ -1387,29 +1388,10 @@ def execute(user, cid, data):
         )
         message = "Added " + kind + " " + p.name
         result["id"] = p.id
-    elif action == "product":
-        tracking = data.get("tracking", "none")
-        require(
-            tracking == "none" or (tracking in ("batch", "serial") and data.get("stock") == "yes"),
-            "Tracking requires a stock item.",
-        )
-        from .inventory import attributes
+    elif action in ("product", "edit_product"):
+        from .inventory import save_item
 
-        p = Product.objects.create(
-            **attributes(data),
-            tracking=tracking,
-            company=c,
-            name=field(data, "name", 120),
-            sku=field(data, "sku", 40).upper(),
-            unit=field(data, "unit", 20),
-            price=amount(data.get("price")),
-            stock=data.get("stock") == "yes",
-            taxable=data.get("taxable") == "yes",
-            zero_rated=data.get("taxable") == "zero",
-            reorder=amount(data.get("reorder"), 1),
-        )
-        message = "Added item " + p.sku
-        result["id"] = p.id
+        message, result = save_item(c, data)
     elif action == "ledger_group":
         require(role == "Owner", "Only owners can regroup accounts.")
         ledger = c.account_set.get(code=field(data, "account", 12))
@@ -1481,6 +1463,7 @@ def execute(user, cid, data):
                     "writeoff",
                     "scrap",
                     "staff_advance",
+                    "count",
                     "accrual",
                     "interest_receipt",
                 ),

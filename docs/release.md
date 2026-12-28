@@ -4,6 +4,10 @@
 
 The [operating guide](closing.md) covers migration 0017, new financial controls and optional mail delivery. A fresh Compose rehearsal applied all migrations through 0017 to PostgreSQL 17. Both health checks passed and the packaged image contained the worksheet script. Deployment checks retained the two opt-in HSTS warnings. The mail tests use an in-memory backend. Live SMTP credentials and customer recipients were not used. A Docker Compose rehearsal initialized PostgreSQL 17, posted a test expense, created a signed event export and dump, restored both in a separate project and verified the ledger and event records. The database readiness probe now verifies that the application role can execute a query. Production storage, the host scanner, off-site delivery and provider recovery still require live checks.
 
+## Inventory update
+
+Apply migration 0023 and deploy the matching web, static and worker code together. Existing items start at revision 1. The [inventory guide](trading.md#edit-an-item-and-count-stock) covers owner edits, warehouse counts and historical restrictions.
+
 ## Financial review release
 
 Migration 0022 adds private report layouts, workpaper history, salary revisions and the monthly leave option. Apply the migration and deploy matching web, static and imports releases together. Re-prepare outstanding period reports to include the new audit task check. Read the [workflow guide](financial-review.md) for controls, scope and limits.
@@ -14,7 +18,7 @@ All 214 demo documents reconciled after migration. Both comparative balance shee
 
 ## Essential upgrades
 
-See [production readiness](essentials.md) for operating instructions. This earlier release used migration 0021. The current release requires 0022. Deploy matching static assets and backend code. Replace the installed backup service and install the recovery service and timer from this release.
+See [production readiness](essentials.md) for operating instructions. This earlier release used migration 0021. The current release requires 0023. Deploy matching static assets and backend code. Replace the installed backup service and install the recovery service and timer from this release.
 
 The synthetic migration exercise used a sale, receipt and product heading from each of seven supported profiles. Each rehearsal rolled back. Separate replay matched eight closing ledger balances and thirteen VAT, TDS and payroll totals. An additional case with salary and capped contribution tests checked nonzero deductions. An intentionally balanced trial with two incorrect accounts produced two differences.
 

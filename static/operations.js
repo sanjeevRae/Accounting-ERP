@@ -395,6 +395,50 @@ function orderView(id) {
           .join(""))
   );
 }
+function updateCount(f) {
+  const p = S.i[f.elements.product.value];
+  const warehouse = f.elements.warehouse.value;
+  const moves = p ? itemStock(p).filter((m) => m.warehouse === warehouse) : [];
+  const units = sum(moves, (m) => m.qty);
+  f.elements.expected_qty.value = units;
+  f.querySelector("#countStock").textContent = p
+    ? warehouse +
+      " · " +
+      units / 1000 +
+      " " +
+      p.unit +
+      " on hand · NPR " +
+      fmt(sum(moves, (m) => m.value)) +
+      " stock value"
+    : "Select an item to see the warehouse balance.";
+  f.querySelector("#countLots").innerHTML =
+    p && p.tracking !== "none"
+      ? '<p class="full">Enter codes for the difference only. For increases, use matching batch dates.</p>' +
+        lotFields(p, true)
+      : "";
+  countPreview(f);
+}
+function countPreview(f) {
+  const actual = f.elements.qty.value.trim();
+  const delta =
+    Math.round(Number(actual) * 1000) - Number(f.elements.expected_qty.value);
+  const cost = f.elements.price;
+  cost.required = delta > 0;
+  f.querySelector("#countDelta").textContent =
+    !actual || !Number.isFinite(delta) || !f.elements.product.value
+      ? ""
+      : delta === 0
+        ? "No change in quantity."
+        : delta < 0
+          ? "Decrease by " + -delta / 1000 + " at the recorded inventory cost."
+          : "Increase by " +
+            delta / 1000 +
+            " · NPR " +
+            fmt(
+              Math.round((delta * Math.round(Number(cost.value) * 100)) / 1000),
+            ) +
+            " added to inventory.";
+}
 function operationForm(kind, id) {
   const d = S.d[id];
   const key = hidden("id", id);
@@ -757,7 +801,18 @@ function operationForm(kind, id) {
               "maxlength=60",
               true,
             )
-          : input("price", "Unit cost for increases", 0, "number") +
+          : hidden("expected_qty", "") +
+            '<p class="full" id="countStock"></p>' +
+            input(
+              "price",
+              "Unit cost for increases (NPR)",
+              "",
+              "number",
+              "",
+              true,
+            ) +
+            '<div class="full fields" id="countLots"></div>' +
+            '<p class="full" role="status" id="countDelta"></p>' +
             select(
               "opening",
               "Opening inventory",
@@ -790,6 +845,16 @@ function operationForm(kind, id) {
     `<form data-type="${kind}"><div class="fields">${content}</div><div class="error" role="alert"></div><footer>${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
     wide,
   );
+  if (kind === "count") {
+    const f = modal.querySelector("form");
+    if (S.i[id]?.stock) f.elements.product.value = id;
+    f.elements.product.onchange = f.elements.warehouse.onchange = () => {
+      f.elements.qty.value = f.elements.price.value = "";
+      updateCount(f);
+    };
+    f.oninput = () => countPreview(f);
+    updateCount(f);
+  }
   if (kind === "statement") {
     const file = $("#bankCSV"),
       csv = modal.querySelector("[name=csv]");
@@ -851,11 +916,12 @@ function extras(d) {
  ${
    d.moves.length
      ? table(
-         ["Item", "Location", "Quantity", "Cost change"],
+         ["Item", "Location", "Batch / serial", "Quantity", "Cost change"],
          d.moves.map((m) => [
            "",
            esc(S.i[m.product].name),
            esc(m.warehouse),
+           esc(S.lots.find((l) => l.id === m.lot)?.code || "—"),
            m.qty / 1000,
            money(m.value),
          ]),

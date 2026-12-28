@@ -151,6 +151,7 @@ def allocations(c, doc, product, q, row):
             "sale",
             "pos",
             "transfer",
+            "count",
             "scrap",
             "credit",
             "debit",
@@ -162,7 +163,7 @@ def allocations(c, doc, product, q, row):
         if returning:
             require(units <= available.get(code, 0), "Return exceeds the original batch or serial.")
         lot = c.lot_set.filter(product=product, code=code).first()
-        if doc.kind in ("purchase", "goods_in"):
+        if doc.kind in ("purchase", "goods_in") or (doc.kind == "count" and q > 0):
             made = read_day(row["manufactured"]) if row.get("manufactured") else None
             expiry = read_day(row["expiry"]) if row.get("expiry") else None
             require(not made or made <= doc.day, "Manufacture date exceeds purchase date.")
@@ -171,7 +172,9 @@ def allocations(c, doc, product, q, row):
                 require(
                     product.tracking != "serial"
                     or not lot.movement_set.filter(
-                        document__kind__in=("purchase", "goods_in"), document__reversal__isnull=True
+                        document__kind__in=("purchase", "goods_in", "count"),
+                        quantity__gt=0,
+                        document__reversal__isnull=True,
                     ).exists(),
                     "Serial number already purchased.",
                 )

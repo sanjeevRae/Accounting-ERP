@@ -47,6 +47,7 @@ DRAFTS = {
     "fulfill",
 }
 PRIVATE = {
+    "edit_product",
     "staff_advance",
     "scrap",
     "employee",

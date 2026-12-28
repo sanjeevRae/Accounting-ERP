@@ -11,6 +11,7 @@ const checkpoints = (() => {
     schedule: financeTitles.schedule,
     party: "Contact",
     product: "Item",
+    edit_product: "Edit item",
     employee: "Employee",
     budget: "Budget",
     account: "Account",
@@ -223,6 +224,12 @@ const checkpoints = (() => {
       kind: f.dataset.type,
       id: f.dataset.source || "",
       fields,
+      ...(f.dataset.type === "edit_product"
+        ? { itemRevision: f.elements.revision.value }
+        : {}),
+      ...(f.dataset.type === "count"
+        ? { expectedQty: f.elements.expected_qty.value }
+        : {}),
       rows: rows(),
       place: locationState(),
       revision: Math.max(Date.now(), (drafts.get(id)?.revision || 0) + 1),
@@ -370,6 +377,13 @@ const checkpoints = (() => {
         for (const k of Object.keys(d.fields))
           if (/^extraAccount\d+$/.test(k)) addTender(k.slice(12));
       restoreFields(f, d.fields);
+      if (d.kind === "edit_product") f.elements.revision.value = d.itemRevision;
+      if (d.kind === "count") {
+        updateCount(f);
+        restoreFields(f, d.fields);
+        if (d.expectedQty != null)
+          f.elements.expected_qty.value = d.expectedQty;
+      }
       financeFields();
       if (f.elements.use_attendance) attendanceTotal(f);
       if (["receipt", "payment"].includes(d.kind)) {

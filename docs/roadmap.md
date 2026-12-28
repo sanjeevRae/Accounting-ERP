@@ -29,6 +29,8 @@ See the [workflow guide](financial-review.md) for posting rules and report scope
 
 ## Accounting and retail
 
+- [x] Edit items with revision checks, audit changes and post owner-only warehouse counts including batches and serials from Inventory.
+
 - [x] Add auditor and cashier access, voucher verification, issue tracking and an optional closing control.
 - [x] Export workpapers, save journal templates, split payments across ledgers and reconcile daily sales. See the [role guide](review-desk.md).
 
@@ -123,7 +125,7 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 
 ### Extended workflows
 
-- [ ] Credit overrides, tracked counts and manufacturing, GS1 labels and supplier invoice line import.
+- [ ] Credit overrides, tracked manufacturing, GS1 labels and supplier invoice line import.
 - [ ] Intercompany trading, partial repayments and paired approvals, separate foreign currency ledgers, bank feeds and cross-date or mixed-direction settlement batches.
 - [ ] Leave carryover, final settlement, arrears and statutory payroll, fixed-asset tax books, approval thresholds outside journals and configurable approval chains.
 - [ ] Capacity and multi-stage production planning, automatic labor absorption, offline cold start, and physical printer and scanner validation.

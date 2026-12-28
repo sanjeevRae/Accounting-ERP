@@ -42,6 +42,36 @@ def exercise():
     customer = dispatch(action="party", kind="customer", name="Customer")["id"]
     product = dispatch(action="product", sku="S", unit="hour", name="Service", price=100)["id"]
 
+    def edit_price(i):
+        try:
+            return dispatch(
+                action="edit_product",
+                product=product,
+                revision=1,
+                price=101 + i,
+                sku="S",
+                name="Service",
+                unit="hour",
+                stock="no",
+                taxable="no",
+                tracking="none",
+                reorder=0,
+                costing="average",
+                units="",
+                variant="",
+                minimum=0,
+                mrp=0,
+                buy=0,
+                free=0,
+            )
+        except ValueError as exc:
+            if "Item changed" not in str(exc):
+                raise
+            return None
+
+    assert race(edit_price).count(None) == 3
+    assert company.product_set.get(pk=product).revision == 2
+
     def sale(_):
         return dispatch(
             action="sale", party=customer, lines=[dict(product=product, qty=1, price=100)]
@@ -280,7 +310,7 @@ def exercise():
     assert branch.document_set.count() == 5
     call_command("verify_books")
     print(
-        "Concurrent numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers, competing review decisions, period preparations and paired branch transfers passed."
+        "Concurrent item edits, numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers, competing review decisions, period preparations and paired branch transfers passed."
     )
 
 

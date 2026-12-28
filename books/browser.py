@@ -557,6 +557,60 @@ class BrowserTests(StaticLiveServerTestCase):
             self.assertFalse(errors)
             browser.close()
 
+    def test_item_editor(self):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(7000)
+            page.goto(self.live_server_url)
+
+            def fill(**data):
+                for k, v in data.items():
+                    page.fill(f'form [name="{k}"]', str(v))
+
+            def click(name):
+                page.get_by_role("button", name=name, exact=True).first.click()
+
+            def save():
+                page.locator("form button.primary").click()
+
+            page.locator('[data-go="auth:register"]').click()
+            fill(username="inventory", password="Example-Secret-739!", name="Store")
+            save()
+            page.locator('[data-go="inventory"]').first.click()
+            click("Add item")
+            fill(name="Laptop", sku="L1", price=100)
+            save()
+            click("Edit item")
+            expect(page.locator("[name=price]")).to_have_value("100")
+            fill(name="Notebook", sku="l2", price="150000.25", units="Box=4", reorder=5)
+            page.select_option("[name=tracking]", "serial")
+            click("Save changes")
+            expect(page.locator(".sheet")).to_contain_text("150,000.25")
+            click("Adjust stock")
+            expect(page.locator("#countStock")).to_contain_text("0 pcs")
+            fill(qty=2, price=90000, lot="A,B", memo="Opening")
+            page.select_option("[name=opening]", "yes")
+            expect(page.locator("#countDelta")).to_contain_text("180,000.00")
+            save()
+            expect(page.locator("#modal")).to_contain_text("Opening")
+            page.locator('[data-go="close"]:visible').first.click()
+            page.reload()
+            expect(page.locator(".sheet")).to_contain_text("2 pcs")
+            page.locator(".sheet tbody tr").first.click()
+            expect(page.locator("#modal")).to_contain_text("180,000.00")
+            page.locator("#modal").get_by_role("button", name="Edit item").click()
+            expect(page.locator("select[name=tracking]")).to_be_disabled()
+            expect(page.locator("[name=units]")).to_have_value("Box=4")
+            fill(price=155000)
+            click("Save changes")
+            expect(page.locator(".sheet")).to_contain_text("155,000.00")
+            expect(page.locator(".sheet")).to_contain_text("180,000.00")
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_billing(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))

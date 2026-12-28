@@ -154,6 +154,7 @@ function form(kind, id) {
     account: "Add account",
     party: "Add contact",
     product: "Add item",
+    edit_product: "Edit item",
     settings: "Edit company",
     company: "New company",
     lock: "Lock accounting period",
@@ -530,13 +531,32 @@ function form(kind, id) {
       panField() +
       input("contact", "Phone / email", "", "text", "", true) +
       address();
-  } else if (kind === "product") {
+  } else if (kind === "product" || kind === "edit_product") {
+    const edit = kind === "edit_product";
+    const p = edit ? S.i[id] : {};
+    if (edit) submit = "Save changes";
     body =
-      input("name", "Name") +
-      input("sku", "SKU") +
-      select("stock", "Track inventory", yn, "yes", "") +
-      input("unit", "Unit", "pcs") +
-      input("price", "Selling price (NPR)", "", "number") +
+      (edit
+        ? hidden("product", id) +
+          hidden("revision", p.revision) +
+          '<p class="full">Changes apply to future transactions. Use Adjust stock to record a physical count.</p>'
+        : "") +
+      input("name", "Name", p.name, "text", "maxlength=120") +
+      input("sku", "SKU", p.sku, "text", "maxlength=40") +
+      select(
+        "stock",
+        "Track inventory",
+        yn,
+        p.stock === false ? "no" : "yes",
+        "",
+      ) +
+      input("unit", "Unit", p.unit || "pcs", "text", "maxlength=20") +
+      input(
+        "price",
+        "Selling price (NPR)",
+        edit ? p.price / 100 : "",
+        "number",
+      ) +
       select(
         "taxable",
         "VAT treatment",
@@ -545,7 +565,7 @@ function form(kind, id) {
           ["no", "Exempt"],
           ["zero", "Zero-rated"],
         ],
-        "yes",
+        p.zero_rated ? "zero" : p.taxable === false ? "no" : "yes",
         "",
       ) +
       select(
@@ -556,11 +576,11 @@ function form(kind, id) {
           ["batch", "Batch"],
           ["serial", "Serial / IMEI"],
         ],
-        "none",
+        p.tracking || "none",
         "",
       ) +
-      input("reorder", "Low stock threshold", 0, "number") +
-      stockPolicy();
+      input("reorder", "Low stock threshold", p.reorder || 0, "number") +
+      stockPolicy(p);
   } else if (kind === "clear") {
     const e = S.entries.find((e) => e.id == id);
     body =
@@ -648,8 +668,18 @@ function form(kind, id) {
   show(
     titles[kind] || kinds[kind],
     `<form data-type="${kind}"><div class="fields">${body}</div><div class="error" role="alert"></div><footer>${invoice ? button("Hold", "hold") : ""}${button("Cancel", "close")}<button class="primary">${submit}</button></footer></form>`,
-    invoice || settle || kind === "journal",
+    invoice || settle || kind === "journal" || kind === "edit_product",
   );
+  if (kind === "edit_product" && itemStock(S.i[id]).length) {
+    const f = modal.querySelector("form");
+    for (const name of ["unit", "stock", "tracking", "costing"]) {
+      const field = f.elements[name];
+      field.disabled = true;
+      field.insertAdjacentHTML("afterend", hidden(name, field.value));
+    }
+    f.querySelector("p").textContent +=
+      " Unit, tracking, inventory type and valuation are fixed after stock activity.";
+  }
   if (invoice) {
     if (original) original.data.lines.forEach((r) => addLine(r));
     else addLine();
