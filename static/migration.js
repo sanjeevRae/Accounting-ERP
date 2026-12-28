@@ -191,23 +191,38 @@ async function migrationWizard(saved = null) {
     };
   }
   if (saved) {
-    $("#importDay").value = saved.day;
-    $("#importSource").value = saved.source;
-    for (const [sheet, f] of Object.entries(saved.files)) {
-      if (!Object.hasOwn(labels, sheet)) continue;
-      const box = root.querySelector('[data-sheet="' + sheet + '"]');
-      const info = await request("import_columns", {
-        sheet,
-        text: f.text,
-        source: saved.source,
-      });
-      if (!root.isConnected) return;
-      sheets[sheet] = { ...info, ...f };
-      map(box, sheet);
-      const skip = box.querySelector("input[type=checkbox]");
-      if (skip) skip.checked = !!f.ignore?.length;
-      box.querySelector("summary small").textContent = "Recovered";
-      if (sheet === "balances" && f.ledgers) await matchLedgers(f);
+    // Avoid accepting a preview of a partial checkpoint while ledger requests are pending.
+    first.hidden = true;
+    const loading = document.createElement("p");
+    loading.setAttribute("role", "status");
+    loading.textContent = "Restoring files and ledger mappings…";
+    first.before(loading);
+    try {
+      $("#importDay").value = saved.day;
+      $("#importSource").value = saved.source;
+      for (const [sheet, f] of Object.entries(saved.files)) {
+        if (!Object.hasOwn(labels, sheet)) continue;
+        const box = root.querySelector('[data-sheet="' + sheet + '"]');
+        const info = await request("import_columns", {
+          sheet,
+          text: f.text,
+          source: saved.source,
+        });
+        if (!root.isConnected) return;
+        sheets[sheet] = { ...info, ...f };
+        map(box, sheet);
+        const skip = box.querySelector("input[type=checkbox]");
+        if (skip) skip.checked = !!f.ignore?.length;
+        box.querySelector("summary small").textContent = "Recovered";
+        if (sheet === "balances" && f.ledgers) await matchLedgers(f);
+        if (!root.isConnected) return;
+      }
+      first.hidden = false;
+    } catch (e) {
+      fail(e);
+      return;
+    } finally {
+      loading.remove();
     }
   }
   function collect(checkpoint = false) {

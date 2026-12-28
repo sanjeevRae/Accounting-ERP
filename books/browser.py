@@ -875,7 +875,25 @@ class BrowserTests(StaticLiveServerTestCase):
             click("close")
             click("historyImport")
             page.click("[data-job]")
-            page.click("[data-job-action=restore]")
+            # Hold the second restore request to check users cannot preview a partial mapping.
+            pending = []
+
+            def hold_mapping(route):
+                if route.request.post_data_json["action"] == "import_ledgers":
+                    pending.append(route)
+                else:
+                    route.continue_()
+
+            page.route("**/api/", hold_mapping)
+            with page.expect_request(
+                lambda req: (
+                    req.method == "POST" and req.post_data_json["action"] == "import_ledgers"
+                )
+            ):
+                page.click("[data-job-action=restore]")
+            expect(page.locator("[data-step=preview]")).to_be_hidden()
+            pending[0].continue_()
+            page.unroute("**/api/", hold_mapping)
             expect(page.locator("[data-sheet=balances] summary")).to_contain_text("Recovered")
             page.click("[data-step=preview]")
             page.click("[data-step=post]")
