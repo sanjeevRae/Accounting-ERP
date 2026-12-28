@@ -11,6 +11,8 @@ For large books, open **Dashboard → Quick ledger**. For department access, sou
 
 Open **Review desk** to check vouchers and export Excel workpapers. Use **Settings → Manage access** for Auditor and Cashier roles. See the [role guide](docs/review-desk.md).
 
+In **Inventory → Items**, owners can use **Edit item** to update selling prices and details, or **Adjust stock** to post a warehouse count. See the [inventory guide](docs/trading.md#edit-an-item-and-count-stock) for tracked stock, history and locked fields.
+
 Open **Billing** for POS, credit invoices, price lists, cheque processing, expiry and reorder reports. See the [billing, inventory, payroll and finance guide](docs/trading.md) and [historical import instructions](docs/migration.md#historical-vouchers).
 
 Open **Control desk** for FIFO and packs, reservations, production jobs, purchasing requests, employee advances, leave, portal logins, branch comparisons and access controls. Read the [operator guide](docs/control-desk.md) before enabling unattended schedules, tax rules or staff access.

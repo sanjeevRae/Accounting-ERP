@@ -1,5 +1,10 @@
 name: ERP checks
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
 permissions:
   contents: read
 jobs:
@@ -19,6 +24,7 @@ jobs:
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py test books.tests books.test_migration books.browser books.benchmark
       - run: python -m books.concurrency
+      - run: bash deploy/check-demo-recovery.sh
       - name: Prepare runner-local PostgreSQL with peer authentication
         run: |
           sudo systemctl start postgresql
