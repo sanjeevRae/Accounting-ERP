@@ -120,8 +120,11 @@ python manage.py makemigrations --check --dry-run
 python manage.py test books.tests books.test_migration books.browser
 python manage.py test books.benchmark
 python -m books.concurrency
+bash deploy/check-demo-recovery.sh
 ruff check .
 ```
+
+The recovery check creates disposable SQLite books, exports the audit archive, restores a fresh backup and compares all accounting records. The ERP checks workflow runs on pushes and pull requests. Once the workflow reaches the default branch it also supports manual runs and a weekly run on Mondays at 03:17 UTC. These checks use synthetic data and never deploy changes.
 
 The browser suite also works with Chromium on PATH. It creates a temporary database and exercises desktop and mobile workflows. The concurrency check uses its own temporary database. The backend is in [books/engine.py](books/engine.py), browser code in [static](static), and the request boundary in [books/views.py](books/views.py).
 

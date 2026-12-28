@@ -8,6 +8,24 @@ The [operating guide](closing.md) covers migration 0017, new financial controls 
 
 Apply migration 0023 and deploy the matching web, static and worker code together. Existing items start at revision 1. The [inventory guide](trading.md#edit-an-item-and-count-stock) covers owner edits, warehouse counts and historical restrictions.
 
+### Upgrade and recovery evidence
+
+A rehearsal upgraded a synthetic company from 0022 to 0023 on SQLite and PostgreSQL 16.2. PostgreSQL used a fixture exported from the previous SQLite demo. The books reconciled before upgrade, after upgrade and after restoring a fresh backup into a separate database. Each restored company had 214 reconciled documents and 228 verified archived events. The PostgreSQL accounting exports matched byte for byte. The SQLite recovery check also compares full accounting exports and reconciliation results on each run.
+
+### Checks to repeat on a staging copy
+
+Use the [delivery checklist](roadmap.md) for the remaining work. Run the [automated checks](../README.md#validate-changes) before these acceptance checks. Keep production credentials and actual customer messages out of the rehearsal.
+
+| Area | Automated coverage | Evidence to obtain before launch |
+| --- | --- | --- |
+| Item records and pricing | Owner edits, competing saves, SKU conflicts, VAT changes and preserved invoice lines | Scan replaced labels and compare invoiced prices against approved retail and customer price lists. |
+| Warehouses and manufacturing | Counts, reservations, lot expiry, serial uniqueness, FIFO, average cost, direct and staged production, overhead and reversals | Count a sample at each location. Tie quantity and carrying value to stock cards and account 1200. |
+| Purchases, sales and cashiers | Partial deliveries, returns, discounts, split tenders, register counts, duplicate prevention and recovery | Match supplier invoices, receipts and drawer totals to a signed day-end report. |
+| General ledger, loans and banking | Balanced journals, approval separation, matching, cheque reversals, repayments, FX and period locks | Reconcile statements, loan schedules and accruals against independent records. |
+| Tax, payroll and assets | VAT and TDS movements, salary batches, attendance, contributions, depreciation and disposals | Obtain accountant approval of Nepal-specific rates, statutory outputs, forms and fiscal closing entries. |
+| Migration and closing | Opening controls, tracked imports, undo and corrected reimport, history replay, cross-period checks and sign-off | Prove zero differences against original exports for each supported source and version. |
+| Access and continuity | Role boundaries, session recovery, concurrent writes, signed archives and isolated restore | Test the intended deployment, alert delivery, scanner, off-site backup, recovery targets and actual user permissions. |
+
 ## Financial review release
 
 Migration 0022 adds private report layouts, workpaper history, salary revisions and the monthly leave option. Apply the migration and deploy matching web, static and imports releases together. Re-prepare outstanding period reports to include the new audit task check. Read the [workflow guide](financial-review.md) for controls, scope and limits.
