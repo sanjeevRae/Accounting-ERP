@@ -122,6 +122,9 @@ def split_codes(product, text, qty):
     return split
 
 
+STOCK_RECEIPTS = ("purchase", "goods_in", "count", "produce", "wip_finish")
+
+
 def allocations(c, doc, product, q, row):
     text = field(row, "lot", 6000, False)
     returning = doc.kind in ("credit", "debit")
@@ -152,6 +155,9 @@ def allocations(c, doc, product, q, row):
             "pos",
             "transfer",
             "count",
+            "produce",
+            "wip_start",
+            "wip_finish",
             "scrap",
             "credit",
             "debit",
@@ -163,20 +169,20 @@ def allocations(c, doc, product, q, row):
         if returning:
             require(units <= available.get(code, 0), "Return exceeds the original batch or serial.")
         lot = c.lot_set.filter(product=product, code=code).first()
-        if doc.kind in ("purchase", "goods_in") or (doc.kind == "count" and q > 0):
+        if q > 0 and doc.kind in STOCK_RECEIPTS:
             made = read_day(row["manufactured"]) if row.get("manufactured") else None
             expiry = read_day(row["expiry"]) if row.get("expiry") else None
-            require(not made or made <= doc.day, "Manufacture date exceeds purchase date.")
-            require(not expiry or expiry >= doc.day, "Cannot purchase expired stock.")
+            require(not made or made <= doc.day, "Manufacture date exceeds receipt date.")
+            require(not expiry or expiry >= doc.day, "Cannot receive expired stock.")
             if lot:
                 require(
                     product.tracking != "serial"
                     or not lot.movement_set.filter(
-                        document__kind__in=("purchase", "goods_in", "count"),
+                        document__kind__in=STOCK_RECEIPTS,
                         quantity__gt=0,
                         document__reversal__isnull=True,
                     ).exists(),
-                    "Serial number already purchased.",
+                    "Serial number already purchased or received.",
                 )
                 require(
                     (made, expiry) == (lot.manufactured, lot.expiry), "Existing batch dates differ."
@@ -186,8 +192,10 @@ def allocations(c, doc, product, q, row):
                     company=c, product=product, code=code, manufactured=made, expiry=expiry
                 )
         require(lot, "Unknown batch or serial for this product.")
-        if doc.kind in ("sale", "pos", "goods_out"):
-            require(not lot.expiry or lot.expiry >= doc.day, "Cannot sell expired stock.")
+        if q < 0 and doc.kind in ("sale", "pos", "goods_out", "produce", "wip_start"):
+            require(
+                not lot.expiry or lot.expiry >= doc.day, "Cannot sell or consume expired stock."
+            )
         yield lot, units if q > 0 else -units
 
 
@@ -195,7 +203,7 @@ def tracked_movements(c, doc, moves, data, original):
     result = []
     rows = (
         {str(r["product"]): r for r in data.get("lines", [])}
-        if doc.kind in ("sale", "pos", "purchase", "goods_in", "goods_out")
+        if doc.kind in ("sale", "pos", "purchase", "goods_in", "goods_out", "produce", "wip_start")
         else {}
     )
     prior = iter(original.moves.select_related("lot").order_by("pk")) if original else None
@@ -205,7 +213,15 @@ def tracked_movements(c, doc, moves, data, original):
         if original:
             parts = [(next(prior).lot, q)]
         elif product.tracking != "none":
-            parts = list(allocations(c, doc, product, q, rows.get(str(product.pk), data)))
+            if q > 0 and doc.kind in ("produce", "wip_finish"):
+                row = {
+                    key: data.get(key + "Output", "") for key in ("lot", "manufactured", "expiry")
+                }
+            elif doc.kind in ("produce", "wip_start"):
+                row = rows.get(str(product.pk), {})
+            else:
+                row = rows.get(str(product.pk), data)
+            parts = list(allocations(c, doc, product, q, row))
         used = assigned = 0
         for lot, units in parts:
             if lot and units < 0:

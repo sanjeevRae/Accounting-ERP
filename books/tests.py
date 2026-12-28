@@ -449,6 +449,56 @@ class PostingTests(TestCase):
             self.reverse(bill)
             self.reconcile()
 
+    def test_tracked_production(self):
+        self.edit_item(tracking="batch")
+        out = self.do(
+            "product", name="Notebook", sku="NB", unit="pc", stock="yes", tracking="serial"
+        )["id"]
+        self.do("count", product=self.item, qty=5, price=10, memo="Start", lot="A:3,B:2")
+        materials = [dict(product=self.item, qty=4, lot="A:2,B:2")]
+        recipe = self.do("recipe", output=out, outputQty=2, lines=materials)["id"]
+        run = dict(recipe=recipe, output=out, qty=2, lines=materials)
+        with self.assertRaisesRegex(ValueError, "serial"):
+            self.do("produce", **run, lotOutput="S")
+        self.assertEqual(self.c.document_set.count(), 1)
+        doc = self.do("produce", **run, lotOutput="S1,S2")
+        self.assertEqual(
+            dict(doc.moves.values_list("lot__code", "value")),
+            {"A": -2000, "B": -2000, "S1": 2000, "S2": 2000},
+        )
+        self.assertEqual(self.balance("1200"), 5000)
+        self.reconcile()
+        self.reverse(doc)
+        start = self.do("wip_start", memo="Job", output=out, outputQty=2, lines=materials)
+        self.assertEqual(self.balance("WIP"), 4000)
+        job = self.c.job_set.get()
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            self.do("wip_finish", job=job.pk, lotOutput="S1,S1")
+        finished = self.do("wip_finish", job=job.pk, lotOutput="S1,S2")
+        self.assertEqual(finished.moves.count(), 2)
+        self.assertEqual(self.balance("WIP"), 0)
+        self.reconcile()
+        self.reverse(finished)
+        self.reverse(start)
+        self.reconcile()
+
+    def test_expired_production(self):
+        self.edit_item(tracking="batch")
+        self.do(
+            "count",
+            day="2023-02-01",
+            product=self.item,
+            qty=1,
+            price=10,
+            memo="Opening",
+            lot="X",
+            expiry="2023-03-01",
+        )
+        out = self.do("product", name="Book", sku="B", unit="pc", stock="yes")["id"]
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.do("produce", output=out, qty=1, lines=[dict(product=self.item, qty=1, lot="X")])
+        self.reconcile()
+
     def test_work_in_progress_and_reversal(self):
         self.buy()
         out = self.do("product", name="Notebook", unit="pc", sku="Note", stock="yes")["id"]
@@ -1776,6 +1826,15 @@ class PostingTests(TestCase):
             with self.assertRaises(CommandError):
                 call_command(*args, stdout=StringIO())
             self.assertEqual(self.c.party_set.count(), 3)
+
+    def test_count_reconciliation(self):
+        from django.core.management import CommandError
+
+        count = self.do("count", product=self.item, qty=4, price=20, memo="Recount")
+        self.reconcile()
+        count.moves.update(quantity=3000)
+        with self.assertRaises(CommandError):
+            self.reconcile()
 
     def test_reconciliation_detects_corruption(self):
         from io import StringIO

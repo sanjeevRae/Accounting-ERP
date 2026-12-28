@@ -25,11 +25,13 @@ Open **Billing** in the sidebar. Owners and accountants can post. The [Cashier r
 
 ## Stock and production
 
-Set **Stock tracking** when adding a stocked item. Receive or count batches and serials before selling. On purchase, enter the identifier and optional manufacture and expiry dates. Reuse the same dates for additional purchases of an existing batch. Each SKU appears once per voucher. Use comma-separated codes for multiple serials or batch quantities as described in the [Control desk guide](control-desk.md). A serial represents exactly one unit. Tracked stock supports orders, purchases, sales, transfers, returns and reversals. Opening stock imports and manufacturing require untracked items. Costing defaults to moving average by warehouse. Choose FIFO before the first movement if needed.
+Set **Stock tracking** when adding a stocked item. Receive or count batches and serials before selling. On purchase, enter the identifier and optional manufacture and expiry dates. Reuse the same dates for additional purchases of an existing batch. Each SKU appears once per voucher. Use comma-separated codes for multiple serials or batch quantities as described in the [Control desk guide](control-desk.md). A serial represents exactly one unit. Tracked stock supports orders, purchases, sales, transfers, returns and reversals. Opening stock imports require untracked items. Costing defaults to moving average by warehouse. Choose FIFO before the first movement if needed.
 
 **Billing → Batches & serials** shows available quantity, expiry alerts within 30 days and movement history. Sales after the recorded expiry date are blocked. **Reorder** suggests whole units using the previous 30 days of net sales plus the threshold less stock on hand. Review for expiry, open orders, fractional units and lead times. The supplier comparison uses the latest active purchase line per supplier, net of VAT and discounts.
 
 In **Inventory → Production**, owners save numbered bills of materials. Select a version during a production run to scale components to output. The server checks quantities, component availability and version. Overhead reclassifies previously recorded costs from the selected expense ledger to inventory. For example, NPR 160 of components and NPR 20 of recorded labor create NPR 180 of output. Verify the eligible overhead and remaining expense balance before posting. A run records completed output immediately.
+
+For tracked materials enter the batch allocation or serial numbers on each material line. Enter the finished item’s codes separately, with optional manufacture and expiry dates. Use whole quantities for serialized items and at most 200 codes per line. The materials preview estimates cost from overall warehouse totals. Posting checks availability and expiry for each selected lot. The voucher shows the codes actually consumed and received.
 
 ## Finance and payroll
 

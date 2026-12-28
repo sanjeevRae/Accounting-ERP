@@ -513,6 +513,9 @@ function operationForm(kind, id) {
           : (kind === "recipe" ? "" : warehouseField() + recipeFields()) +
             itemField("output", "Finished item") +
             qtyField("outputQty", "Output quantity")) +
+        (kind === "produce"
+          ? '<div class="full fields" id="outputLots"></div>'
+          : "") +
         '<div class="full"><h3>' +
         (kind === "order" ? "Order lines" : "Materials consumed") +
         '</h3><div id="lines"></div>' +
@@ -876,6 +879,7 @@ function operationForm(kind, id) {
   if (kind === "produce") {
     const f = modal.querySelector("form");
     f.addEventListener("input", () => $("#materialPlan").replaceChildren());
+    f.elements.output.onchange = () => outputTracking(f);
     f.elements.recipe.onchange = () => loadRecipe(f, true);
     f.elements.outputQty.onchange = () => loadRecipe(f, false);
   }
@@ -912,7 +916,7 @@ function extras(d) {
   const files = S.files.filter((f) => f.document_id === d.id);
   const canReturn =
     ["sale", "purchase", "pos"].includes(d.kind) && d.data.lines && !d.reversed;
-  return `${d.data.refund ? "<p>Refund NPR " + fmt(d.data.refund) + "</p>" : ""}${d.kind === "disposal" ? "<p>Proceeds " + fmt(d.data.proceeds) + " · Gain / loss " + fmt(d.data.gain) + "</p>" : ""}
+  return `${d.kind === "count" && d.data.counted != null ? "<p>" + esc(d.data.item_name) + " · Previous quantity " + d.data.previous / 1000 + " · Counted " + d.data.counted / 1000 + "</p>" : ""}${d.data.refund ? "<p>Refund NPR " + fmt(d.data.refund) + "</p>" : ""}${d.kind === "disposal" ? "<p>Proceeds " + fmt(d.data.proceeds) + " · Gain / loss " + fmt(d.data.gain) + "</p>" : ""}
  ${
    d.moves.length
      ? table(
@@ -1021,10 +1025,18 @@ function recipeFields() {
     )
   );
 }
+function outputTracking(f) {
+  const box = f.querySelector("#outputLots");
+  const id = f.elements.output.value;
+  if (box.dataset.product === id) return;
+  box.dataset.product = id;
+  box.innerHTML = lotFields(S.i[id], true, "Output");
+}
 function loadRecipe(f, reset) {
   const recipe = S.recipes.find((r) => r.id == f.elements.recipe.value);
   if (!recipe) return;
   f.elements.output.value = recipe.output_id;
+  outputTracking(f);
   if (reset) f.elements.outputQty.value = recipe.quantity / 1000;
   const qty = Number(f.elements.outputQty.value) * 1000;
   if (!Number.isSafeInteger(Math.round(qty)) || qty <= 0) return;
@@ -1033,6 +1045,7 @@ function loadRecipe(f, reset) {
     addMaterial("produce");
     const line = $("#lines").lastElementChild;
     line.querySelector("[name=product]").value = id;
+    trackingInputs(line);
     line.querySelector("[name=qty]").value =
       Number(
         (BigInt(Math.round(qty)) * BigInt(amount) +

@@ -239,6 +239,43 @@ def verify_bank(company):
     check(all(total == 0 for _, _, total in groups.values()), where)
 
 
+def verify_inventory(d, entries, quantities, at):
+    moves = list(d.moves.all())
+    check(moves and all(m.product.stock for m in moves), at)
+    if d.kind == "count":
+        key = moves[0].warehouse, moves[0].product_id
+        check(all((m.warehouse, m.product_id) == key for m in moves), at)
+        delta = sum(m.quantity for m in moves)
+        cost = sum(m.value for m in moves)
+        check(delta * cost > 0 and abs(cost) == d.total, at)
+        codes = {e.account.code: e.amount for e in entries}
+        check(
+            len(entries) == 2
+            and codes.get("1200") == cost
+            and (codes.get("5800") == -cost or (codes.get("3300") == -cost and delta > 0)),
+            at,
+        )
+        # Legacy vouchers and opening imports store just the movement.
+        if "counted" in d.data:
+            check(
+                d.data.get("previous") == quantities[key]
+                and d.data["counted"] == quantities[key] + delta
+                and d.data.get("warehouse") == key[0]
+                and d.data.get("product") == key[1],
+                at,
+            )
+        return
+    consumed = -sum(m.value for m in moves if m.quantity < 0)
+    produced = sum(m.value for m in moves if m.quantity > 0)
+    check(sum(e.amount for e in entries if e.account.code == "1200") == produced - consumed, at)
+    if d.kind == "produce":
+        check(produced == d.total == consumed + d.data.get("overhead", 0), at)
+    elif d.kind == "wip_start":
+        check(consumed == d.total and not produced, at)
+    else:
+        check(produced == d.total and not consumed, at)
+
+
 def verify_tax(d, entries, at):
     # Independently recompute tax using saved terms, never today's company rate.
     data = d.data
@@ -374,6 +411,8 @@ class Command(BaseCommand):
                 check((d.kind == "quote") == (not entries), at)
                 check(sum(e.amount for e in entries) == 0, at)
                 verify_tax(d, entries, at)
+                if d.kind in ("count", "produce", "wip_start", "wip_finish"):
+                    verify_inventory(d, entries, quantities, at)
                 for e in entries:
                     check(e.account.company_id == c.id, at)
                     gl[e.account.code] += e.amount

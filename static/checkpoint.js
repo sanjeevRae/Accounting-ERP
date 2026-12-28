@@ -378,6 +378,10 @@ const checkpoints = (() => {
           if (/^extraAccount\d+$/.test(k)) addTender(k.slice(12));
       restoreFields(f, d.fields);
       if (d.kind === "edit_product") f.elements.revision.value = d.itemRevision;
+      if (d.kind === "produce") {
+        outputTracking(f);
+        restoreFields(f, d.fields);
+      }
       if (d.kind === "count") {
         updateCount(f);
         restoreFields(f, d.fields);

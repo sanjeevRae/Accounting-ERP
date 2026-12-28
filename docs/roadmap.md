@@ -65,6 +65,8 @@ See [Control desk](control-desk.md) for role boundaries, calculation bases and s
 
 ## Trading and operations update
 
+- [x] Track batches and serials on direct and staged production jobs, check expiry and reconcile costs and physical counts.
+
 See the [operator guide](trading.md) for usage and limits.
 
 - [x] Dedicated billing workspace, invoice and line discounts, two payment accounts, price suggestions, print layouts, barcode labels and hold/resume.
@@ -125,7 +127,7 @@ Local books include PAN, VAT and TDS records. External tax submission is outside
 
 ### Extended workflows
 
-- [ ] Credit overrides, tracked manufacturing, GS1 labels and supplier invoice line import.
+- [ ] Credit overrides, GS1 labels and supplier invoice line import.
 - [ ] Intercompany trading, partial repayments and paired approvals, separate foreign currency ledgers, bank feeds and cross-date or mixed-direction settlement batches.
 - [ ] Leave carryover, final settlement, arrears and statutory payroll, fixed-asset tax books, approval thresholds outside journals and configurable approval chains.
 - [ ] Capacity and multi-stage production planning, automatic labor absorption, offline cold start, and physical printer and scanner validation.
@@ -151,7 +153,7 @@ The pilot delivers selected workflows across the requested modules. These accept
 | Billing | Live QR collection, provider confirmation, live email delivery verification, flexible page design and offline cold start with device conflict handling |
 | Ledger | Templates for non-journal vouchers, group consolidation across different charts, trade eliminations and cross-branch trading |
 | Nepal and HR | Accountant review of tax and contribution rules, statutory caps, statutory salary and pool adjustments, return forms, full bilingual layouts and leave carryover |
-| Stock | Tracked opening imports and production, date-specific lots within a single purchase line |
+| Stock | Tracked opening imports, date-specific lots within a single purchase line |
 | Banking | Bank-specific cheque forms and feeds, live wallet APIs, floating rates, direct debits and credit scoring |
 | Migration | Rehearsals with actual Tally 7.2, ERP 9, Prime, BUSY, Marg, Swastik and Tigg exports, proprietary formats, advanced voucher types, original audit history and correction of openings with later activity |
 | Analysis | Cost classification beyond COGS for break-even, operating-only cash burn and comparisons across heterogeneous charts |

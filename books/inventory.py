@@ -312,13 +312,18 @@ def work_in_progress(c, data, day, kind, warehouse, accounts):
     if kind == "wip_start":
         output = fetch(Product, c, data.get("output"))
         qty = amount(data.get("outputQty"), 1000)
-        require(output.stock and output.tracking == "none" and qty, "Choose an untracked output.")
+        require(
+            output.stock
+            and qty
+            and (output.tracking != "serial" or (qty % 1000 == 0 and qty <= 200000)),
+            "Choose a stocked output and quantity. Use up to 200 whole units for serials.",
+        )
         moves = []
         seen = {output.pk}
         for row in lines(data):
             q = amount(row.get("qty"), 1000)
             p, v = issue(c, row.get("product"), q, day, warehouse)
-            require(p.pk not in seen and p.tracking == "none", "Use distinct untracked materials.")
+            require(p.pk not in seen, "Use distinct materials.")
             seen.add(p.pk)
             moves.append((p, -q, -v))
         total = -sum(m[2] for m in moves)
@@ -394,7 +399,10 @@ def material_plan(m, data):
     warehouse = field(data, "warehouse", 60)
     require(c.warehouse_set.filter(name=warehouse).exists(), "Choose a warehouse.")
     qty = amount(data.get("outputQty"), 1000)
-    require(qty > 0, "Choose an output quantity.")
+    require(
+        qty > 0 and (recipe.output.tracking != "serial" or qty % 1000 == 0),
+        "Choose an output quantity. Use whole units for serials.",
+    )
     rows = []
     cost = 0
     ready = True
@@ -429,6 +437,7 @@ def material_plan(m, data):
         hold = held.get(p.id, 0)
         need = rounded(qty * basis, recipe.quantity)
         require(0 < need <= LIMIT, "Adjust output for the quantity precision of each material.")
+        require(p.tracking != "serial" or need % 1000 == 0, f"Use whole units for {p.sku}.")
         shortage = max(0, need + hold - units)
         line_cost = None if shortage else issue_cost(p, warehouse, units, value, need)
         ready = ready and bool(line_cost)

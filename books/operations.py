@@ -234,8 +234,8 @@ def operate(c, user, role, action, data):
         output = fetch(Product, c, data.get("output"))
         qty = amount(data.get("outputQty"), 1000)
         require(
-            output.stock and output.tracking == "none" and qty,
-            "Choose an untracked finished stock item and quantity.",
+            output.stock and qty and (output.tracking != "serial" or qty % 1000 == 0),
+            "Choose a finished stock item and quantity. Use whole units for serials.",
         )
         materials = {}
         for r in lines(data):
@@ -243,11 +243,11 @@ def operate(c, user, role, action, data):
             units = amount(r.get("qty"), 1000)
             require(
                 p.stock
-                and p.tracking == "none"
+                and (p.tracking != "serial" or units % 1000 == 0)
                 and p != output
                 and str(p.pk) not in materials
                 and units,
-                "Choose distinct untracked materials and nonzero quantities.",
+                "Choose distinct stocked materials and positive quantities. Use whole units for serials.",
             )
             materials[str(p.pk)] = units
         version = output.recipe_set.count() + 1

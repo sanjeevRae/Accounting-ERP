@@ -409,6 +409,14 @@ function lotFields(p, purchase, suffix = "") {
 }
 function trackingInputs(line) {
   const kind = line.closest("form").dataset.type;
+  if (["produce", "wip_start"].includes(kind)) {
+    const slot = line.querySelector("span");
+    slot.innerHTML = lotFields(
+      S.i[line.querySelector("[name=product]").value],
+      false,
+    );
+    return;
+  }
   if (!["purchase", "sale", "pos", "quote"].includes(kind)) return;
   line.querySelector(".lotFields")?.remove();
   const p = S.i[line.querySelector("[name=product]").value];

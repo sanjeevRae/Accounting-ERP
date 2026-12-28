@@ -230,6 +230,11 @@ function controlForm(kind, id) {
     case "wip_finish":
       body =
         hidden("job", id) +
+        lotFields(
+          S.i[S.jobs.find((j) => j.id == id).output_id],
+          true,
+          "Output",
+        ) +
         todayField() +
         warehouseField() +
         input("overhead", "Booked overhead to absorb", 0, "number") +
