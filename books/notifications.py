@@ -146,7 +146,7 @@ def message(job):
         [
             issuer[0],
             f"PAN {issuer[1]} · {issuer[2]}",
-            p.name,
+            d.data["party"][0],
             f"Invoice copy {d.number} · issued {d.day} · due {d.due}",
             *lines,
             f"VAT included {npr(d.tax)}",

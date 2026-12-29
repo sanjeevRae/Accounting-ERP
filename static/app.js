@@ -458,7 +458,8 @@ function chart(data) {
 function table(labels, rows) {
   return `<div class="scroll"><table><thead><tr>${labels.map((l) => `<th>${l}</th>`).join("")}</tr></thead><tbody>${rows.map(([go, ...cells]) => `<tr ${go ? `tabindex="0" data-go="${go}"` : ""}>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("") || `<tr><td class="empty" colspan="${labels.length}">No records to display</td></tr>`}</tbody></table></div>`;
 }
-const partyName = (d) => S.p[d.party]?.name || d.memo || kinds[d.kind];
+const partyName = (d) =>
+  d.data.party?.[0] || S.p[d.party]?.name || d.memo || kinds[d.kind];
 const status = (d) =>
   d.reversed
     ? badge("Reversed", "muted")
@@ -493,6 +494,17 @@ function documents(docs) {
 }
 function openBalance(p) {
   return S.outstanding.get(p.id) || 0;
+}
+function contactActions(p) {
+  return (
+    '<div class="actions">' +
+    (ownerOnly() ? writeBtn("Edit contact", "edit_party:" + p.id) : "") +
+    (ownerOnly() && p.kind === "customer"
+      ? writeBtn("Edit limit", "credit_limit:" + p.id)
+      : "") +
+    button("View statement", "statementFor:" + p.id, "", "link") +
+    "</div>"
+  );
 }
 function itemActions(p) {
   if (!ownerOnly()) return "";
@@ -562,11 +574,19 @@ function report() {
     );
   }
   if (tab === "Trial balance" || tab === "Accounts") {
+    const edit = tab === "Accounts" && ownerOnly();
     const totals = S.accounts.map((a) =>
       balance(a, tab === "Accounts" ? S.entries : rows),
     );
     return table(
-      ["Code", "Account", "Class", "Debit", "Credit"],
+      [
+        "Code",
+        "Account",
+        "Class",
+        "Debit",
+        "Credit",
+        ...(edit ? ["<span data-no-export>Actions</span>"] : []),
+      ],
       [
         ...S.accounts.map((a, i) => [
           "ledger:" + a.code,
@@ -574,6 +594,16 @@ function report() {
           esc(a.name),
           a.kind,
           ...drcr(totals[i]),
+          ...(edit
+            ? [
+                "<div data-no-export>" +
+                  writeBtn(
+                    a.canRename ? "Edit ledger" : "Edit group",
+                    "edit_account:" + a.id,
+                  ) +
+                  "</div>",
+              ]
+            : []),
         ]),
         [
           "",
@@ -582,6 +612,7 @@ function report() {
           "",
           money(sum(totals, (v) => Math.max(0, v))),
           money(sum(totals, (v) => Math.max(0, -v))),
+          ...(edit ? ["<span data-no-export></span>"] : []),
         ],
       ],
     );
@@ -768,7 +799,14 @@ function workspace() {
     init(["Customers", "Suppliers"]);
     actions = create("party", "Add contact");
     body = table(
-      ["Name", "PAN", "Contact", "Address", "Outstanding"],
+      [
+        "Name",
+        "PAN",
+        "Contact",
+        "Address",
+        "Outstanding",
+        "<span data-no-export>Actions</span>",
+      ],
       S.parties
         .filter(
           (p) => p.kind === (tab === "Customers" ? "customer" : "supplier"),
@@ -780,6 +818,7 @@ function workspace() {
           esc(p.contact),
           esc(p.address),
           money(openBalance(p)),
+          "<div data-no-export>" + contactActions(p) + "</div>",
         ]),
     );
   } else if (page === "inventory") {
@@ -1177,7 +1216,7 @@ function detail(id) {
      : ""
  }
  <h2>${d.kind === "year_end" ? "Total debits" : "Total"} NPR ${fmt(d.total)}</h2>${payable ? `<p>Outstanding NPR ${fmt(d.balance)}</p>` : ""}
- <div class="internal">${
+ <div class="internal">${d.data.credit_override && ownerOnly() ? "<p>Owner credit exception · NPR " + fmt(d.data.credit_override.excess) + " above limit · " + esc(d.data.credit_override.reason) + "</p>" : ""}${
    d.entries.length
      ? `<h3>Journal entries</h3>` +
        table(
@@ -1360,6 +1399,18 @@ function go(dest, el) {
     case "fiscal":
       previewFiscalClose();
       break;
+    case "allocateOldest":
+      allocateOldest();
+      break;
+    case "contactEntry": {
+      checkpoints.open(arg);
+      const party = modal.querySelector("form [name=party]");
+      if (party) {
+        party.value = id;
+        party.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      break;
+    }
     case "statementFor":
       modal.close();
       partyFilter = arg;
@@ -1441,14 +1492,41 @@ function go(dest, el) {
     case "doc":
       detail(arg);
       break;
-    case "party":
+    case "party": {
+      const buyer = S.p[arg].kind === "customer";
+      const sale = buyer ? "sale" : "purchase";
+      const settlement = buyer ? "receipt" : "payment";
+      const quick = S.write
+        ? '<div class="actions">' +
+          (buyer || !S.require_po
+            ? button(
+                buyer ? "New invoice" : "New bill",
+                "contactEntry:" + sale + ":" + arg,
+              )
+            : "") +
+          (openBalance(S.p[arg]) > 0
+            ? button(
+                buyer ? "Record receipt" : "Record payment",
+                "contactEntry:" + settlement + ":" + arg,
+              )
+            : "") +
+          "</div>"
+        : "";
       show(
         esc(S.p[arg].name),
-        button("View statement", "statementFor:" + arg, "file-text") +
+        contactActions(S.p[arg]) +
+          quick +
+          "<p>Outstanding NPR " +
+          fmt(openBalance(S.p[arg])) +
+          (S.p[arg].kind === "customer"
+            ? " · Credit limit " + customerLimit(S.p[arg])
+            : "") +
+          "</p>" +
           documents(S.docs.filter((d) => d.party == arg)),
         true,
       );
       break;
+    }
     case "product": {
       const p = S.i[arg];
       show(

@@ -1,5 +1,15 @@
 # Finance desk guide
 
+## Contacts, ledgers and credit exceptions
+
+- **Contacts → Edit contact** lets owners correct a name, PAN, contact details and address. The customer or supplier classification stays fixed. Invoices retain the original printed identity. A phone or email change cancels unsent messages and disables reminders. Verify the new recipient and consent before enabling reminders again.
+- Select a contact for its statement, invoice or bill, and payment or receipt options. Where purchase orders are mandatory, create an order instead of a direct bill.
+- **Accounting → Accounts** lets owners rename custom numeric ledgers and edit reporting groups. Built-in names, codes, classes and cash or bank designations stay fixed. Labels and reporting groups affect reports for all periods. The voucher amounts remain unchanged.
+- **Sales → New invoice** shows current exposure and remaining credit when the selected customer has a limit. An owner posting a direct credit invoice above the limit must enter a reason and confirm the amount. The server rechecks the customer, balance, limit and gross invoice amount. Other invoices and order fulfillment still use the standing limit. Review exceptions in **Finance desk → Credit limits**. Only owners see the reasons.
+- For a receipt or payment, enter the gross amount before withholding, then select **Apply oldest first**. Review the proposed allocations before posting. This covers up to 100 open NPR invoices or bills in earliest due date order, then invoice date and voucher ID. Settle foreign invoices separately. Use the advance workflow for money that exceeds the open balance.
+
+## Setup and workflows
+
 Use sample data until the accountant, security and operational checks in [the roadmap](roadmap.md) are complete. On an existing installation, back up the database, run `python manage.py migrate` and restart the application with the matching static files. The new migration preserves existing entries. Manual journal review starts off and credit limits start blank.
 
 ## Opening balances
@@ -25,7 +35,7 @@ See [Books & tax](accounting-review.md) for additional bank accounts, book and s
 - **Treasury** records deposits, withdrawals, capital, drawings and pooled borrowing. Its borrowing and repayment actions continue to use liability account 2300. For pooled repayments, enter principal and interest separately. Use the Loans tab for new fixed-rate loans with individual schedules. Enter each borrowing once.
 - **Tax settlement** records an already determined liability payment. For NPR 13 output VAT and NPR 5.20 eligible input VAT, enter 5.20 applied and 7.80 paid. TDS payable accepts payment only. Enter a reference in the description. The software does not determine tax eligibility, file returns, initiate payments or contact an authority.
 - **Journals → Review policy** lets an owner require a second user for manual journals. Add an accountant first. To require two independent approvals for larger manual journals, set an NPR threshold and provide two eligible reviewers besides the author. Pending journals have no ledger impact. Another accountant or the owner can approve or reject them. Rejection requires a reason. Other vouchers and owner-managed schedules use separate controls.
-- **Credit limits** applies to new credit invoices including VAT and order fulfillment. Blank allows unlimited credit. Zero blocks credit sales. Collect or apply advances before issuing another invoice if necessary. Opening invoices and reversals can change exposure independently.
+- **Credit limits** applies to new credit invoices including VAT and order fulfillment. Blank allows unlimited credit. Zero blocks credit sales without an explicit exception. Collect or apply advances before issuing another invoice if necessary. Opening invoices and reversals can change exposure independently.
 - In a bill, quotation, sales invoice or POS form, scan an existing SKU with a keyboard scanner that sends Enter. A repeated scan adds one unit. Check the selling or purchase rate before posting.
 - In **Operations → Orders**, choose **Fulfill** and enter the quantity in this delivery. Use zero for skipped items. Each delivery posts its own invoice or bill. Prices remain tied to the reviewed order. Reverse the latest delivery first. Returns use credit or debit notes and do not reopen order quantities.
 - Owners can use **Payroll & assets → Run payroll** for up to 100 employees at a time. Choose the AD or BS salary month first, select unpaid employees, review gross pay and manually calculated withholding, then post. A failure rolls back the whole batch. No bank transfer occurs. Review the [contribution and calendar rules](development-plan.md) first. Batch selection and confirmation dialogs do not support draft recovery.

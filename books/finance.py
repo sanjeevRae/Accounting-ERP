@@ -418,8 +418,13 @@ def finance(c, user, role, action, data):
         require(party.kind == "customer", "Select a customer.")
         value = data.get("limit")
         require(isinstance(value, str), "Enter a limit or leave blank.")
+        from .masters import check_revision
+
+        if "revision" in data:
+            check_revision(party, data)
         party.credit_limit = None if value == "" else amount(value)
-        party.save(update_fields=["credit_limit"])
+        party.revision += 1
+        party.save(update_fields=["credit_limit", "revision"])
         return f"Customer #{party.id} credit limit → {value or 'unlimited'}", {}
     if action == "fiscal_close":
         preview = closing_preview(c)

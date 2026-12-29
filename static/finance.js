@@ -418,6 +418,37 @@ function financeView() {
           ];
         }),
     );
+    if (owner) {
+      const overrides = S.docs.filter(
+        (d) => d.kind === "sale" && d.data.credit_override,
+      );
+      if (overrides.length)
+        body +=
+          '<div class="bar"><b>One-time credit exceptions</b></div>' +
+          table(
+            [
+              "Date",
+              "Invoice",
+              "Customer",
+              "Owner",
+              "Limit",
+              "Above limit",
+              "Reason",
+              "Status",
+            ],
+            overrides.map((d) => [
+              "doc:" + d.id,
+              d.day,
+              d.number,
+              esc(partyName(d)),
+              esc(d.author),
+              money(d.data.credit_override.limit),
+              money(d.data.credit_override.excess),
+              esc(d.data.credit_override.reason),
+              status(d),
+            ]),
+          );
+    }
   } else if (tab === "Opening balances") {
     intro =
       "Import an opening trial balance and its supporting files together, or enter individual balances manually.";
@@ -716,6 +747,7 @@ function financeForm(kind, id) {
     const p = S.p[id];
     body =
       hidden("party", id) +
+      hidden("revision", p.revision) +
       note(esc(p.name) + " · Outstanding NPR " + fmt(openBalance(p))) +
       input(
         "limit",

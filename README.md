@@ -11,6 +11,8 @@ For large books, open **Dashboard → Quick ledger**. For department access, sou
 
 Open **Review desk** to check vouchers and export Excel workpapers. Use **Settings → Manage access** for Auditor and Cashier roles. See the [role guide](docs/review-desk.md).
 
+Try a [complete trading day](docs/trading-example/README.md) with expected balances and two CSV comparison files. Use [Contacts and ledger controls](docs/finance.md#contacts-ledgers-and-credit-exceptions) to correct names, approve an individual invoice and allocate payments.
+
 In **Inventory → Items**, owners can use **Edit item** to update selling prices and details, or **Adjust stock** to post a warehouse count. See the [inventory guide](docs/trading.md#edit-an-item-and-count-stock) for tracked stock, history and locked fields.
 
 Open **Billing** for POS, credit invoices, price lists, cheque processing, expiry and reorder reports. See the [billing, inventory, payroll and finance guide](docs/trading.md) and [historical import instructions](docs/migration.md#historical-vouchers).
@@ -43,7 +45,7 @@ Demo mode uses `demo.sqlite3`, automatically signs visitors into one shared samp
 
 ## Accounting workflows
 
-See the [product comparison and remaining work](docs/product-gap-map.md). The [migration guide](docs/migration.md) covers export profiles for Tally, BUSY, Marg, Swastik and Tigg, Tally XML conversion, opening checkpoints and reversals, and reviewed history jobs. Open **Finance desk → Opening balances → Migration center** and try the [practice migration](docs/import-examples/README.md). Upgrade through migration 0023, deploy matching static files and start the imports worker. For local use, run `python manage.py process_imports --watch` in a second terminal using the same environment as web.
+See the [product comparison and remaining work](docs/product-gap-map.md). The [migration guide](docs/migration.md) covers export profiles for Tally, BUSY, Marg, Swastik and Tigg, Tally XML conversion, opening checkpoints and reversals, and reviewed history jobs. Open **Finance desk → Opening balances → Migration center** and try the [practice migration](docs/import-examples/README.md). Upgrade through migration 0024, deploy matching static files and start the imports worker. For local use, run `python manage.py process_imports --watch` in a second terminal using the same environment as web.
 
 Open [Financial review](docs/financial-review.md) for comparative statements, private schedules, cash scenarios, evidence requests and related-party reporting. The guide also covers paired branch advances, salary revisions, multiple deliveries and production checks.
 

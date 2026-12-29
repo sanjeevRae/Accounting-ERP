@@ -126,8 +126,8 @@ function form(kind, id) {
   if (kind === "bill_layout") return layoutForm();
   if (["price_rule", "cheque", "cheque_action"].includes(kind))
     return tradeForm(kind, id);
-  if (kind === "ledger_group")
-    return financeDialog(
+  if (kind === "ledger_group") {
+    financeDialog(
       kind,
       select(
         "account",
@@ -145,6 +145,15 @@ function form(kind, id) {
         "<p>Leave blank to clear. Changes affect reports for all periods.</p>",
       "Update group",
     );
+    const f = modal.querySelector("form");
+    f.elements.account.onchange = () => {
+      const account = S.accounts.find(
+        (a) => a.code === f.elements.account.value,
+      );
+      f.elements.group.value = account?.group || "";
+    };
+    return;
+  }
   if (Object.hasOwn(financeTitles, kind)) return financeForm(kind, id);
   if (Object.hasOwn(extraTitles, kind)) return operationForm(kind, id);
   const original = S.d[id];
@@ -153,6 +162,8 @@ function form(kind, id) {
     budget: "Set annual expense budget",
     account: "Add account",
     party: "Add contact",
+    edit_party: "Edit contact",
+    edit_account: "Edit ledger",
     product: "Add item",
     edit_product: "Edit item",
     settings: "Edit company",
@@ -355,6 +366,14 @@ function form(kind, id) {
         '<div class="full"><div id="lines"></div>' +
         button("Add line", "add", "plus", "link") +
         '</div><div class="full summary"></div>';
+      if (kind === "sale") {
+        body += '<div class="full" id="creditStatus" role="status"></div>';
+        if (ownerOnly())
+          body +=
+            '<div id="creditException" class="full" hidden>' +
+            '<label>Reason for one-time credit exception<input maxlength="200" id="creditReason"></label>' +
+            "<small>Only this invoice will be approved. The customer’s limit stays the same.</small></div>";
+      }
       if (page === "billing")
         body +=
           '<small class="full">F8 holds this bill in Drafts. Enter a SKU to add items.</small>';
@@ -372,6 +391,9 @@ function form(kind, id) {
           "",
           true,
         ) +
+        '<div class="full bar"><label>Gross settlement before TDS (NPR)<input id="allocationBudget" type="number" min="0.01" step="0.01" placeholder="Amount to distribute"></label>' +
+        button("Apply oldest first", "allocateOldest") +
+        '</div><small class="full" role="status" id="allocationStatus"></small>' +
         '<div class="full" id="lines"></div><div class="full summary"></div>' +
         memoField(true);
   } else if (kind === "journal") {
@@ -515,22 +537,61 @@ function form(kind, id) {
           k,
         ]),
       );
-  } else if (kind === "party") {
+  } else if (kind === "edit_account") {
+    const a = S.a[id];
     body =
-      select(
-        "kind",
-        "Type",
-        [
-          ["customer", "Customer"],
-          ["supplier", "Supplier"],
-        ],
-        tab === "Suppliers" || page === "purchases" ? "supplier" : "customer",
-        "",
+      hidden("id", id) +
+      hidden("revision", a.revision) +
+      '<p class="full">' +
+      esc(a.code + " · " + a.kind) +
+      " · Changes to ledger labels and groups appear in all reporting periods.</p>" +
+      input(
+        "name",
+        "Account name",
+        a.name,
+        "text",
+        a.canRename ? "maxlength=100" : "readonly",
       ) +
-      input("name", "Name") +
-      panField() +
-      input("contact", "Phone / email", "", "text", "", true) +
-      address();
+      input(
+        "group",
+        "Reporting group (use / for subgroups)",
+        a.group,
+        "text",
+        "maxlength=70",
+        true,
+      );
+    submit = "Save changes";
+  } else if (kind === "party" || kind === "edit_party") {
+    const p = kind === "edit_party" ? S.p[id] : null;
+    if (p) submit = "Save changes";
+    body =
+      (p
+        ? hidden("party", p.id) +
+          hidden("revision", p.revision) +
+          '<p class="full">Posted invoices keep their original details. Changing the phone or email cancels queued messages and disables weekly reminders.</p>'
+        : select(
+            "kind",
+            "Type",
+            [
+              ["customer", "Customer"],
+              ["supplier", "Supplier"],
+            ],
+            tab === "Suppliers" || page === "purchases"
+              ? "supplier"
+              : "customer",
+            "",
+          )) +
+      input("name", "Name", p?.name, "text", "maxlength=120") +
+      panField(p?.pan) +
+      input(
+        "contact",
+        "Phone / email",
+        p?.contact,
+        "text",
+        "maxlength=120",
+        true,
+      ) +
+      address(p?.address);
   } else if (kind === "product" || kind === "edit_product") {
     const edit = kind === "edit_product";
     const p = edit ? S.i[id] : {};
@@ -691,7 +752,52 @@ function form(kind, id) {
   if (settle) allocations(id);
   if ($(".summary")) calculate();
 }
+function allocateOldest() {
+  const field = $("#allocationBudget");
+  const form = field.form;
+  const status = $("#allocationStatus");
+  let left = Math.round(100 * Number(field.value));
+  if (!field.checkValidity() || !Number.isSafeInteger(left) || left <= 0) {
+    status.textContent = "Enter a positive amount with up to two decimals.";
+    return;
+  }
+  const bills = S.open
+    .filter(
+      (d) =>
+        d.party == form.elements.party.value &&
+        d.day <= form.elements.day.value &&
+        (d.data.currency || "NPR") === "NPR",
+    )
+    .sort(
+      (a, b) =>
+        a.due.localeCompare(b.due) || a.day.localeCompare(b.day) || a.id - b.id,
+    );
+  const plan = new Map();
+  for (const d of bills) {
+    if (left <= 0) break;
+    const value = Math.min(left, d.balance);
+    plan.set(d.id, (value / 100).toFixed(2));
+    left -= value;
+  }
+  if (left || plan.size > 100 || form.elements.actual.value) {
+    status.textContent =
+      "Check the gross amount, posting date and customer or supplier. Apply up to 100 NPR bills at a time. Settle foreign invoices separately.";
+    return;
+  }
+  for (const line of $$("#lines .allocation"))
+    line.querySelector("[name=amount]").value =
+      plan.get(Number(line.querySelector("[name=invoice]").value)) || "";
+  status.textContent =
+    "Applied by earliest due date to " +
+    plan.size +
+    " document(s). Review before posting.";
+  field.value = "";
+  calculate();
+  checkpoints.capture();
+}
 function allocations(id) {
+  $("#allocationBudget").value = "";
+  $("#allocationStatus").textContent = "";
   const selected = $('[name="party"]').value;
   $("#lines").innerHTML =
     S.open
@@ -787,6 +893,40 @@ document.addEventListener("keydown", (e) => {
   err.textContent = "";
   field.value = "";
 });
+function creditPreview(total) {
+  const status = $("#creditStatus");
+  if (!status) return;
+  const f = status.closest("form"),
+    p = S.p[f.elements.party.value];
+  const limited = p?.credit_limit != null && total != null;
+  const outstanding = limited ? openBalance(p) : 0;
+  const excess = limited ? outstanding + total - p.credit_limit : 0;
+  status.textContent = limited
+    ? "Outstanding NPR " +
+      fmt(outstanding) +
+      " · Limit NPR " +
+      fmt(p.credit_limit) +
+      " · " +
+      (excess > 0
+        ? "Above limit by NPR " + fmt(excess)
+        : "Remaining credit NPR " + fmt(-excess))
+    : "";
+  if (!ownerOnly()) return;
+  const reason = $("#creditReason");
+  const scope =
+    excess > 0
+      ? JSON.stringify({
+          party: p.id,
+          limit: p.credit_limit,
+          outstanding,
+          total,
+        })
+      : "";
+  if (reason.dataset.scope !== scope) reason.value = "";
+  reason.dataset.scope = scope;
+  reason.required = !!scope;
+  $("#creditException").hidden = !scope;
+}
 function calculate() {
   const box = $(".summary");
   if (!box) return;
@@ -914,10 +1054,12 @@ function calculate() {
         scaled(value("split_amount")),
       );
       if (paid && paid >= gross) throw Error("Leave a positive first payment.");
+      if (type === "sale") creditPreview(Number(gross));
       box.textContent =
         (step ? "Rounding " + showAmount(gross - net - vat) + " · " : "") +
         `Net NPR ${showAmount(net)} · VAT (${Number(percent) / 100}%) ${showAmount(vat)} · Total NPR ${showAmount(gross)}${paid > 0n ? " · First payment NPR " + showAmount(gross - paid) : ""}`;
     } catch (e) {
+      if (type === "sale") creditPreview(null);
       box.textContent = e.message;
     }
 }
@@ -967,6 +1109,12 @@ document.addEventListener("input", (e) => {
     }
     attendanceTotal(f);
   }
+  if (
+    t.form &&
+    $("#allocationStatus") &&
+    ["amount", "day", "actual"].includes(t.name)
+  )
+    $("#allocationStatus").textContent = "";
   if (t.form) calculate();
 });
 document.addEventListener("submit", async (e) => {
@@ -978,6 +1126,35 @@ document.addEventListener("submit", async (e) => {
   const action = form.dataset.type;
   checkpoints.capture();
   const data = Object.fromEntries(new FormData(form));
+  if (["payment", "receipt"].includes(action) && $("#allocationBudget").value) {
+    error.textContent =
+      "Apply the gross settlement amount first, or clear it to enter allocations manually.";
+    return;
+  }
+  if (action === "ledger_group")
+    data.revision = S.accounts.find((a) => a.code === data.account)?.revision;
+  if (action === "sale" && ownerOnly()) {
+    calculate();
+    const reason = $("#creditReason");
+    if (reason?.dataset.scope) {
+      const approval = JSON.parse(reason.dataset.scope);
+      if (!reason.value.trim()) {
+        error.textContent = "Enter a reason to authorize a credit exception.";
+        return;
+      }
+      if (
+        !confirm(
+          "Approve this invoice for " +
+            S.p[approval.party].name +
+            " at NPR " +
+            fmt(approval.outstanding + approval.total - approval.limit) +
+            " above the credit limit?",
+        )
+      )
+        return;
+      data.credit_override = { ...approval, reason: reason.value.trim() };
+    }
+  }
   if (action === "pos" && $("#extraPayments")?.childElementCount) {
     data.extra_tenders = $$("#extraPayments .extraTender").map((row) => {
       const ledger = row.querySelector("select"),

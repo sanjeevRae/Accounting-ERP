@@ -41,6 +41,7 @@ class Owned(models.Model):
 
 
 class Account(Owned):
+    revision = models.PositiveIntegerField(default=1)
     book = models.CharField(max_length=4, blank=True)
     group = models.CharField(max_length=70, blank=True)
     code = models.CharField(max_length=12)
@@ -52,6 +53,7 @@ class Account(Owned):
 
 
 class Party(Owned):
+    revision = models.PositiveIntegerField(default=1)
     credit_limit = models.PositiveBigIntegerField(null=True)
     name = models.CharField(max_length=120)
     kind = models.CharField(max_length=12)

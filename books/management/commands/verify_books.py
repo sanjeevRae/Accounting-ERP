@@ -391,6 +391,12 @@ class Command(BaseCommand):
             installments = Counter()
             verify_bank(c)
             verify_branches(c)
+            exceptions = {
+                result["doc"]: (user_id, result["credit_override"])
+                for result, user_id in c.event_set.filter(
+                    result__has_key="credit_override"
+                ).values_list("result", "user_id")
+            }
             verify_reviews(c)
             verify_periods(c)
             assets = c.document_set.filter(kind="asset").in_bulk()
@@ -410,6 +416,17 @@ class Command(BaseCommand):
                 entries = list(d.entries.all())
                 check((d.kind == "quote") == (not entries), at)
                 check(sum(e.amount for e in entries) == 0, at)
+                if "credit_override" in d.data:
+                    override = d.data["credit_override"]
+                    check(
+                        d.kind == "sale"
+                        and exceptions.pop(d.pk, None) == (d.author_id, override)
+                        and bool(override.get("reason"))
+                        and override["outstanding"] + d.total - override["limit"]
+                        == override["excess"]
+                        > 0,
+                        at,
+                    )
                 verify_tax(d, entries, at)
                 if d.kind in ("count", "produce", "wip_start", "wip_finish"):
                     verify_inventory(d, entries, quantities, at)
@@ -702,4 +719,5 @@ class Command(BaseCommand):
                         f"company {c.pk}, register {shift.pk}",
                     )
             check(not drawers, f"company {c.pk}, missing register")
+            check(not exceptions, f"company {c.pk}, credit approval history")
             self.stdout.write(f"Company {c.pk}: {count} documents reconciled.")

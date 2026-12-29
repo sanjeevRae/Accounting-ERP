@@ -314,6 +314,11 @@ def state(request, data):
         ("accounts", c.account_set),
     ]:
         result[key] = list(manager.order_by("name").values())
+    if owner:
+        from .masters import can_rename
+
+        for account in result["accounts"]:
+            account["canRename"] = can_rename(account["code"])
     result["closings"] = [
         x["closed"]
         for x in c.event_set.filter(result__has_key="closed")
@@ -403,6 +408,8 @@ def document_page(m, after):
             moves=[],
             allocations=[],
         )
+        if m.role != "Owner":
+            d["data"].pop("credit_override", None)
         if m.role != "Owner" and (
             d["kind"] in ("payroll", "staff_advance")
             or d["data"].get("original", "").startswith(("SAL-", "EMP-"))

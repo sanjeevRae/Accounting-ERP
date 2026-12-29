@@ -339,6 +339,7 @@ def post(
     approved=False,
     counter=False,
     valuation=None,
+    allow_credit_override=False,
     delivery=False,
     note=None,
     commission=None,
@@ -681,17 +682,10 @@ def post(
             entries.extend(
                 tender(c, data, info, accounts, cash, total) if kind == "pos" else [("1100", total)]
             )
-            if kind == "sale" and party.credit_limit is not None:
-                outstanding = (
-                    Entry.objects.filter(document__party=party, account__code="1100").aggregate(
-                        value=Sum("amount")
-                    )["value"]
-                    or 0
-                )
-                require(
-                    outstanding + total <= party.credit_limit,
-                    "Credit limit exceeded. Record a receipt or ask the owner to review the limit.",
-                )
+            if kind == "sale":
+                from .masters import check_credit
+
+                check_credit(party, total, data, info, allow_credit_override)
         if delivery:
             require(
                 order and len(moves) == len(info["lines"]),
@@ -1195,6 +1189,8 @@ def execute(user, cid, data):
         "project",
         "count",
         "edit_product",
+        "edit_party",
+        "edit_account",
     ):
         require(role == "Owner", "Only the owner can change these settings.")
     from .enterprise import actions, enterprise
@@ -1375,19 +1371,14 @@ def execute(user, cid, data):
             salary=amount(data.get("salary")),
         )
         message = f"Added employee {employee.code}"
-    elif action == "party":
-        kind = data.get("kind")
-        require(kind in ("customer", "supplier"), "Invalid party type.")
-        p = Party.objects.create(
-            company=c,
-            kind=kind,
-            name=field(data, "name", 120),
-            pan=pan(data),
-            contact=field(data, "contact", 120, False),
-            address=field(data, "address", 180, False),
-        )
-        message = "Added " + kind + " " + p.name
-        result["id"] = p.id
+    elif action in ("party", "edit_party"):
+        from .masters import contact
+
+        message, result = contact(c, data)
+    elif action == "edit_account":
+        from .masters import edit_account
+
+        message, result = edit_account(c, data)
     elif action in ("product", "edit_product"):
         from .inventory import save_item
 
@@ -1395,11 +1386,13 @@ def execute(user, cid, data):
     elif action == "ledger_group":
         require(role == "Owner", "Only owners can regroup accounts.")
         ledger = c.account_set.get(code=field(data, "account", 12))
-        group = field(data, "group", 70, False)
-        parts = [p.strip() for p in group.split("/")]
-        require(not group or all(parts), "Enter a group name at every level.")
-        ledger.group = "/".join(parts)
-        ledger.save(update_fields=["group"])
+        from .masters import check_revision, group_path
+
+        if "revision" in data:
+            check_revision(ledger, data)
+        ledger.group = group_path(data)
+        ledger.revision += 1
+        ledger.save(update_fields=["group", "revision"])
         message = f"Reporting group for {ledger.code} · {ledger.group or 'General'}"
     elif action == "account":
         code = field(data, "code", 12)
@@ -1411,13 +1404,15 @@ def execute(user, cid, data):
             not book or (book in ("bank", "cash") and data["kind"] == "Asset"),
             "Cash and bank books require an asset account.",
         )
+        from .masters import group_path
+
         a = Account.objects.create(
             company=c,
             code=code,
             name=field(data, "name", 100),
             kind=data["kind"],
             book=book,
-            group=field(data, "group", 70, False),
+            group=group_path(data),
         )
         message = "Created account " + code + " " + a.name
     elif action == "clear":
@@ -1438,7 +1433,14 @@ def execute(user, cid, data):
         e.save(update_fields=["cleared"])
         message = f"{e.document.number} bank clearance → {e.cleared or 'open'}"
     else:
-        doc = post(c, user, action, data, counter=role == "Cashier")
+        doc = post(
+            c,
+            user,
+            action,
+            data,
+            counter=role == "Cashier",
+            allow_credit_override=role == "Owner" and action == "sale",
+        )
         if doc.kind == "reversal":
             require(
                 role == "Owner" or not doc.reversal_of.data.get("commission"),
@@ -1471,6 +1473,9 @@ def execute(user, cid, data):
             )
         result["doc"] = doc.pk
         message = f"Posted {doc.number} • NPR {doc.total / 100:,.2f}"
+        if exception := doc.data.get("credit_override"):
+            result["credit_override"] = exception
+            message += f" · Owner credit exception NPR {exception['excess'] / 100:,.2f}"
     from .models import Draft
 
     draft = Draft.objects.filter(membership__company=c, key=key).first()

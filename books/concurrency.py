@@ -308,9 +308,32 @@ def exercise():
 
     assert len([x for x in race(repay_transfer) if x]) == 1
     assert branch.document_set.count() == 5
+    new_customer = dispatch(action="party", kind="customer", name="New account")["id"]
+    dispatch(action="credit_limit", party=new_customer, limit="50")
+
+    def approve_once(_):
+        try:
+            return dispatch(
+                action="sale",
+                party=new_customer,
+                lines=[dict(product=product, qty=1, price=100)],
+                credit_override=dict(
+                    party=new_customer,
+                    outstanding=0,
+                    limit=5000,
+                    total=10000,
+                    reason="Temporary exception",
+                ),
+            )
+        except ValueError as exc:
+            if "Credit exposure changed" not in str(exc):
+                raise
+            return None
+
+    assert race(approve_once).count(None) == 3
     call_command("verify_books")
     print(
-        "Concurrent item edits, numbering, settlement, retries, credit limits, schedules, loan payments, POS payment references, competing provision adjustments, import workers, competing review decisions, period preparations and paired branch transfers passed."
+        "Concurrent item edits, numbering, settlement, retries, credit limits, one-time credit exceptions, schedules, loan payments, POS payment references, competing provision adjustments, import workers, competing review decisions, period preparations and paired branch transfers passed."
     )
 
 

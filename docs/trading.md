@@ -45,4 +45,4 @@ For tracked materials enter the batch allocation or serial numbers on each mater
 
 ## Operations and limitations
 
-Use the [history import guide](migration.md#historical-vouchers) for prior transactions. On upgrade, take a backup and apply all migrations through 0023, deploy matching static assets, run `verify_books` and check the [VPS runbook](vps.md). Existing products use standard tracking. A new deployment can enforce MFA with `KHATA_REQUIRE_MFA=1`. Changing a password invalidates other sessions. Production monitors and off-site storage need configuration on the target host.
+Use the [history import guide](migration.md#historical-vouchers) for prior transactions. On upgrade, take a backup and apply all migrations through 0024, deploy matching static assets, run `verify_books` and check the [VPS runbook](vps.md). Existing products use standard tracking. A new deployment can enforce MFA with `KHATA_REQUIRE_MFA=1`. Changing a password invalidates other sessions. Production monitors and off-site storage need configuration on the target host.

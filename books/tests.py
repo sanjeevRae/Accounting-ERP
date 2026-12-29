@@ -1645,6 +1645,191 @@ class PostingTests(TestCase):
         self.assertEqual(self.c.order_set.get().status, "Fulfilled")
         self.reconcile()
 
+    def test_trade_through_close(self):
+        from pathlib import Path
+
+        from .validation import compare
+
+        self.do("funds", purpose="Capital", cash="1010", amount=2000, memo="Opening capital")
+        bill = self.buy(q=10, price=40)
+        self.do("payment", party=self.supplier, lines=[dict(invoice=bill.id, amount=452)])
+        self.do("credit_limit", party=self.customer, limit="600")
+        invoice = self.do(
+            "sale",
+            party=self.customer,
+            lines=[dict(product=self.item, price=100, qty=6)],
+            credit_override=dict(
+                party=self.customer,
+                limit=60000,
+                outstanding=0,
+                total=67800,
+                reason="Order authorized",
+            ),
+        )
+        self.do("receipt", party=self.customer, lines=[dict(invoice=invoice.id, amount=200)])
+        self.do("credit", against=invoice.pk, product=self.item, qty=1, memo="Resalable return")
+        self.assertEqual(remaining(invoice), 36500)
+        self.do("receipt", party=self.customer, lines=[dict(invoice=invoice.id, amount=365)])
+        self.do("expense", account="5300", cash="1010", amount=50, memo="Rent")
+        self.do("tax_payment", purpose="VAT", offset=52, amount=13, memo="VAT")
+        self.assertEqual((remaining(invoice), remaining(bill)), (0, 0))
+        self.assertEqual(stock(self.c.product_set.get(pk=self.item), localdate()), (5000, 20000))
+        folder = Path(__file__).resolve().parents[1] / "docs" / "trading-example"
+        payload = dict(
+            start=self.day,
+            end=self.day,
+            trial=(folder / "trial.csv").read_text(),
+            controls=(folder / "controls.csv").read_text(),
+        )
+        self.assertEqual(compare(self.c, payload)["differences"], 0)
+        self.reconcile()
+        self.do("lock")
+        with self.assertRaises(ValueError):
+            self.sale()
+        self.assertEqual(compare(self.c, payload)["differences"], 0)
+
+    def test_contact_edit_history_and_permissions(self):
+        from .models import MailJob
+
+        old = self.do(
+            "sale", party=self.customer, lines=[dict(product=self.service, price=50, qty=1)]
+        )
+        change = dict(
+            party=self.customer,
+            revision=1,
+            name="New Customer",
+            pan="123456789",
+            contact="old@example.org",
+            address="Kathmandu",
+        )
+        with self.assertRaisesRegex(ValueError, "PAN"):
+            self.do("edit_party", **{**change, "pan": "012"})
+        with self.assertRaisesRegex(ValueError, "in use"):
+            self.do("edit_party", **{**change, "name": "supplier"})
+        with self.assertRaisesRegex(ValueError, "type"):
+            self.do("edit_party", **change, kind="supplier")
+        staff = User.objects.create_user("clerk")
+        self.do("member", username=staff.username, role="Accountant")
+        for action in ("edit_party", "edit_account"):
+            with self.assertRaisesRegex(ValueError, "owner"):
+                execute(staff, self.c.pk, dict(action=action, key=str(uuid4()), **change))
+        other = create_company(self.user, dict(name="Unrelated"))
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            execute(self.user, other.pk, dict(action="edit_party", key=str(uuid4()), **change))
+        key = str(uuid4())
+        result = self.do("edit_party", key=key, **change)
+        self.assertEqual(result["changes"]["name"], ["Customer", "New Customer"])
+        self.assertEqual(self.do("edit_party", key=key, **change), result)
+        with self.assertRaisesRegex(ValueError, "Reload"):
+            self.do("edit_party", **change)
+        with self.settings(MAIL_ENABLED=True):
+            self.do("mail_invoice", id=old.id, recipient=change["contact"])
+            self.do(
+                "mail_reminders", party=self.customer, enabled="yes", recipient=change["contact"]
+            )
+        self.do("edit_party", **{**change, "revision": 2, "contact": "new@example.org"})
+        self.assertEqual(MailJob.objects.get(invoice=old).state, "cancelled")
+        self.c.refresh_from_db()
+        self.assertNotIn(str(self.customer), self.c.preferences["reminders"])
+        old.refresh_from_db()
+        self.assertEqual(old.data["party"], ["Customer", "", ""])
+        current = self.do(
+            "sale", party=self.customer, lines=[dict(product=self.service, price=50, qty=1)]
+        )
+        self.assertEqual(current.data["party"], ["New Customer", "123456789", "Kathmandu"])
+        self.do("receipt", party=self.customer, lines=[dict(invoice=old.id, amount=50)])
+        self.assertEqual(self.balance("1100"), 5000)
+        self.reconcile()
+
+    def test_ledger_edit_guards(self):
+        self.do("account", code="5930", name="Rentals", kind="Expense", group="Operations")
+        ledger = self.c.account_set.get(code="5930")
+        item = dict(id=ledger.pk, revision=1, name="Vehicles", group="Admin / Travel")
+        with self.assertRaisesRegex(ValueError, "fixed"):
+            self.do("edit_account", **item, kind="Asset")
+        with self.assertRaisesRegex(ValueError, "Built-in"):
+            self.do("edit_account", **{**item, "id": self.c.account_set.get(code="1200").pk})
+        with self.assertRaisesRegex(ValueError, "every level"):
+            self.do("edit_account", **{**item, "group": "A//B"})
+        self.do("expense", account="5930", amount=20, memo="Taxi")
+        self.do("edit_account", **item)
+        with self.assertRaisesRegex(ValueError, "Reload"):
+            self.do("ledger_group", account="5930", group="Test", revision=1)
+        ledger.refresh_from_db()
+        self.assertEqual(
+            (ledger.name, ledger.group, ledger.revision), ("Vehicles", "Admin/Travel", 2)
+        )
+        self.assertEqual(self.balance("5930"), 2000)
+        self.reconcile()
+
+    def test_credit_exception_exact_and_one_time(self):
+        from .views import document_page
+
+        self.do("credit_limit", party=self.customer, limit="80", revision=1)
+        self.buy()
+        payload = dict(party=self.customer, lines=[dict(product=self.item, price=100, qty=1)])
+        authorization = dict(
+            party=self.customer,
+            outstanding=0,
+            limit=8000,
+            total=11300,
+            reason="Approved by manager",
+        )
+        with self.assertRaisesRegex(ValueError, "Reload"):
+            self.do("credit_limit", party=self.customer, revision=1, limit="500")
+        with self.assertRaisesRegex(ValueError, "Credit limit"):
+            self.do("sale", **payload)
+        with self.assertRaisesRegex(ValueError, "reason"):
+            self.do("sale", **payload, credit_override={**authorization, "reason": " "})
+        with self.assertRaisesRegex(ValueError, "exposure"):
+            self.do("sale", **payload, credit_override={**authorization, "total": 10000})
+        clerk = User.objects.create_user("clerk")
+        self.do("member", username=clerk.username, role="Accountant")
+        with self.assertRaisesRegex(ValueError, "owner"):
+            execute(
+                clerk,
+                self.c.pk,
+                dict(
+                    action="sale",
+                    key=str(uuid4()),
+                    day=self.day,
+                    **payload,
+                    credit_override=authorization,
+                ),
+            )
+        key = str(uuid4())
+        inv = self.do("sale", key=key, **payload, credit_override=authorization)
+        self.assertEqual(inv.data["credit_override"]["excess"], 3300)
+        self.assertEqual(inv, self.do("sale", key=key, **payload, credit_override=authorization))
+        self.assertEqual(self.c.party_set.get(pk=self.customer).credit_limit, 8000)
+        self.assertNotIn(
+            "credit_override",
+            document_page(self.c.membership_set.get(user=clerk), 0)["docs"][-1]["data"],
+        )
+        with self.assertRaisesRegex(ValueError, "exposure"):
+            self.do("sale", **payload, credit_override=authorization)
+        self.assertEqual(self.balance("1100"), 11300)
+        self.reverse(inv)
+        self.reconcile()
+
+    def test_credit_exception_audit_check(self):
+        from django.core.management import CommandError
+
+        self.do("credit_limit", party=self.customer, limit="5")
+        inv = self.do(
+            "sale",
+            party=self.customer,
+            lines=[dict(product=self.service, price=10, qty=1)],
+            credit_override=dict(
+                party=self.customer, limit=500, outstanding=0, total=1000, reason="Review"
+            ),
+        )
+        self.reconcile()
+        inv.data.pop("credit_override")
+        inv.save(update_fields=["data"])
+        with self.assertRaisesRegex(CommandError, "approval history"):
+            self.reconcile()
+
     def test_finance_vouchers_and_credit(self):
         self.do("funds", purpose="Capital", amount=500, memo="Capital")
         self.do("funds", purpose="Withdrawal", amount=50, memo="Till")

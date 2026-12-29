@@ -557,6 +557,90 @@ class BrowserTests(StaticLiveServerTestCase):
             self.assertFalse(errors)
             browser.close()
 
+    def test_contact_to_cash(self):
+        from uuid import uuid4
+
+        from django.contrib.auth.models import User
+        from django.utils.timezone import localdate
+
+        from .engine import create_company, execute, remaining
+
+        password = "Example-Private-428!"
+        owner = User.objects.create_user("owner", password=password)
+        c = create_company(owner, dict(name="Cash flow"))
+
+        def post(action, **kw):
+            return execute(
+                owner, c.pk, dict(action=action, key=str(uuid4()), day=str(localdate()), **kw)
+            )
+
+        post("account", code="5960", name="Hire", kind="Expense")
+        customer = post("party", name="Customer", kind="customer")["id"]
+        service = post("product", sku="SRV", name="Setup", unit="hr", price=100)["id"]
+        first = post("sale", party=customer, lines=[dict(product=service, qty=1, price=40)])["doc"]
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=which("chromium"))
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.set_default_timeout(7000)
+            page.goto(self.live_server_url)
+
+            def go(key):
+                page.locator(f'[data-go="{key}"]:visible').first.click()
+
+            def save():
+                page.locator("form button.primary").click()
+                page.locator("dialog form").wait_for(state="hidden")
+
+            page.fill("[name=username]", owner.username)
+            page.fill("[name=password]", password)
+            save()
+            go("contacts")
+            go(f"new:edit_party:{customer}")
+            page.fill("[name=name]", "Trade Desk")
+            page.fill("[name=pan]", "123456789")
+            save()
+            expect(page.locator(".sheet")).to_contain_text("Trade Desk")
+            go(f"new:credit_limit:{customer}")
+            page.fill("[name=limit]", "90")
+            save()
+            go(f"party:{customer}")
+            go(f"contactEntry:sale:{customer}")
+            page.select_option("[name=product]", str(service))
+            expect(page.locator("#creditStatus")).to_contain_text("Above limit by NPR 50.00")
+            page.fill("#creditReason", "Contract approved")
+            page.once("dialog", lambda dialog: dialog.accept())
+            save()
+            expect(page.locator("#modal")).to_contain_text("Contract approved")
+            go("close")
+            go(f"party:{customer}")
+            go(f"contactEntry:receipt:{customer}")
+            page.fill("#allocationBudget", "160")
+            go("allocateOldest")
+            expect(page.locator("#allocationStatus")).to_contain_text("Check the gross")
+            page.fill("#allocationBudget", "65.25")
+            go("allocateOldest")
+            expect(page.locator("#allocationStatus")).to_contain_text("2 document")
+            save()
+            go("close")
+            expect(page.locator(".sheet")).to_contain_text("74.75")
+            go("finance")
+            go("tab:Credit limits")
+            expect(page.locator(".sheet")).to_contain_text("Contract approved")
+            go("accounting")
+            go("tab:Accounts")
+            page.locator(".sheet tr").filter(has_text="5960").get_by_role(
+                "button", name="Edit ledger"
+            ).click()
+            page.fill("[name=name]", "Consultancy")
+            save()
+            expect(page.locator(".sheet")).to_contain_text("Consultancy")
+            self.assertEqual(errors, [])
+            browser.close()
+
+        self.assertEqual(remaining(c.document_set.get(pk=first)), 0)
+
     def test_item_editor(self):
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=which("chromium"))
